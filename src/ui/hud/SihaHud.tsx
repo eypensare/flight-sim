@@ -1,0 +1,167 @@
+import React from 'react';
+import type { TelemetryData } from '../../engine/types';
+
+export function SihaGimbalOverlay({ isGimbal }: { isGimbal: boolean }): React.ReactElement | null {
+  if (!isGimbal) return null;
+  return (
+    <>
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            'radial-gradient(ellipse at center, rgba(16, 185, 129, 0.04) 45%, rgba(2, 20, 14, 0.42) 100%)',
+        }}
+      />
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          opacity: 0.09,
+          backgroundImage:
+            'repeating-linear-gradient(0deg, rgba(16,185,129,0.5) 0px, rgba(16,185,129,0.5) 1px, transparent 1px, transparent 4px)',
+        }}
+      />
+      <div className="pointer-events-none absolute inset-6 sm:inset-10">
+        <div className="absolute top-0 left-0 w-7 h-7 border-t-2 border-l-2 border-emerald-300/65" />
+        <div className="absolute top-0 right-0 w-7 h-7 border-t-2 border-r-2 border-emerald-300/65" />
+        <div className="absolute bottom-0 left-0 w-7 h-7 border-b-2 border-l-2 border-emerald-300/65" />
+        <div className="absolute bottom-0 right-0 w-7 h-7 border-b-2 border-r-2 border-emerald-300/65" />
+      </div>
+    </>
+  );
+}
+
+export function SihaHud({ telemetry }: { telemetry: TelemetryData }): React.ReactElement {
+  const isGimbal = telemetry.cameraMode === 'gimbal';
+  const ac = telemetry.aircraft;
+  const throttle = Math.min(100, Math.max(0, Math.round(telemetry.throttlePct)));
+  const altitude = Math.max(0, telemetry.altitudeM);
+  const kts = ac?.airspeedKts ?? Math.round(telemetry.speedKmh / 1.852);
+  const flir = Boolean(ac?.flirEnabled);
+  const zoom = ac?.gimbalZoom ?? 1;
+  const modeLabel = ac?.sihaFlightMode ?? 'CRUISE';
+  const laserActive = Boolean(ac?.laserActive);
+  const laserDist = ac?.laserTargetDistM ?? 0;
+
+  return (
+    <div className="relative flex-1 flex items-center justify-between my-2">
+      {/* LEFT: Throttle, Airspeed (KTS), Autopilot Mode */}
+      <div className="flex items-center gap-3.5 px-3 py-2.5 rounded-xl bg-zinc-950/70 border border-white/20 backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.55)]">
+        <div className="flex flex-col items-center gap-1">
+          <span className="text-[10px] tracking-widest text-zinc-200 font-semibold">THR</span>
+          <div className="relative w-2.5 h-28 sm:h-36 border border-emerald-200/75 bg-black/45">
+            <div
+              className="absolute bottom-0 left-0 right-0 bg-emerald-300 transition-[height] duration-75"
+              style={{ height: `${throttle}%` }}
+            />
+          </div>
+          <span className="text-[11px] tabular-nums text-white font-semibold">{throttle}%</span>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <div>
+            <div className="text-[10px] tracking-[0.2em] text-emerald-200 font-semibold">IAS</div>
+            <div className="flex items-baseline gap-1">
+              <span className="text-2xl sm:text-3xl font-bold tabular-nums leading-none text-white">
+                {String(kts).padStart(3, '0')}
+              </span>
+              <span className="text-[11px] text-zinc-200">KTS</span>
+            </div>
+          </div>
+          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-emerald-300/50 bg-emerald-950/75 text-[10px] font-semibold tracking-[0.16em] text-emerald-100">
+            <span>{modeLabel}</span>
+            <span className="opacity-50">|</span>
+            <span>L</span>
+          </div>
+        </div>
+      </div>
+
+      {/* CENTER: Gimbal EO/FLIR Crosshair OR Projected CCIP Pipper */}
+      {isGimbal ? (
+        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-64 h-64 sm:w-80 sm:h-80 flex items-center justify-center">
+          <svg viewBox="-150 -150 300 300" className="w-full h-full overflow-visible" aria-hidden="true">
+            <defs>
+              <filter id="siha-hud-shadow" x="-25%" y="-25%" width="150%" height="150%">
+                <feDropShadow dx="0" dy="1" stdDeviation="1.2" floodColor="#000000" floodOpacity="0.95" />
+              </filter>
+            </defs>
+            <g stroke={flir ? '#ffffff' : '#6ee7b7'} strokeOpacity="0.92" strokeWidth="1.5" fill="none" filter="url(#siha-hud-shadow)">
+              <circle cx="0" cy="0" r="46" strokeDasharray="6 6" strokeOpacity="0.75" />
+              <path d="M -20,-12 L -20,-20 L -12,-20" />
+              <path d="M 12,-20 L 20,-20 L 20,-12" />
+              <path d="M -20,12 L -20,20 L -12,20" />
+              <path d="M 12,20 L 20,20 L 20,12" />
+              <line x1="-112" y1="0" x2="-26" y2="0" />
+              <line x1="26" y1="0" x2="112" y2="0" />
+              <line x1="0" y1="-96" x2="0" y2="-26" />
+              <line x1="0" y1="26" x2="0" y2="96" />
+              <circle cx="0" cy="0" r="2.2" fill={laserActive ? '#ff4444' : '#a7f3d0'} stroke="none" />
+            </g>
+          </svg>
+          <div className="absolute -bottom-3 flex items-center gap-2 px-2.5 py-0.5 rounded bg-zinc-950/85 border border-emerald-400/50 text-[10px] tracking-[0.18em] text-emerald-100 whitespace-nowrap">
+            <span>{flir ? 'FLIR WHOT' : 'EO OPTIC'}</span>
+            <span className="opacity-40">·</span>
+            <span>{zoom}X</span>
+            {laserActive && (
+              <>
+                <span className="opacity-40">·</span>
+                <span className="text-red-300 font-bold">LSR {laserDist}m</span>
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
+        ac?.ccipScreen?.visible && (
+          <div
+            className="fixed w-8 h-8 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+            style={{ left: `${ac.ccipScreen.x}%`, top: `${ac.ccipScreen.y}%` }}
+          >
+            <svg viewBox="-20 -20 40 40" className="w-full h-full">
+              <defs>
+                <filter id="siha-ccip-shadow" x="-30%" y="-30%" width="160%" height="160%">
+                  <feDropShadow dx="0" dy="1" stdDeviation="1.1" floodColor="#000000" floodOpacity="0.95" />
+                </filter>
+              </defs>
+              <g filter="url(#siha-ccip-shadow)">
+                <circle
+                  cx="0"
+                  cy="0"
+                  r="13"
+                  fill="none"
+                  stroke={ac.ccipScreen.inRange ? '#fb923c' : '#6ee7b7'}
+                  strokeWidth="2.0"
+                />
+                <circle
+                  cx="0"
+                  cy="0"
+                  r="2.2"
+                  fill={ac.ccipScreen.inRange ? '#fb923c' : '#6ee7b7'}
+                />
+              </g>
+            </svg>
+          </div>
+        )
+      )}
+
+      {/* RIGHT: Altitude, AoA, Stall Warning */}
+      <div className="flex flex-col items-end gap-2.5 px-3 py-2.5 rounded-xl bg-zinc-950/70 border border-white/20 backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.55)]">
+        <div className="text-right">
+          <div className="text-[10px] tracking-[0.2em] text-emerald-200 font-semibold">ALT</div>
+          <div className="flex items-baseline gap-1 justify-end">
+            <span className="text-2xl sm:text-3xl font-bold tabular-nums leading-none text-white">
+              {altitude.toFixed(0)}
+            </span>
+            <span className="text-[11px] text-zinc-200">m</span>
+          </div>
+        </div>
+        <div className="text-[11px] tabular-nums text-emerald-100 font-semibold">
+          AOA {(ac?.aoaDeg ?? 0).toFixed(1)}°
+        </div>
+        {ac?.stallWarning && (
+          <div className="px-2 py-0.5 rounded bg-red-600/90 border border-red-200 text-[10px] font-bold tracking-[0.2em] animate-pulse">
+            STALL
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
