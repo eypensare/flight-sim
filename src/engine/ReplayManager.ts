@@ -1,0 +1,708 @@
+import * as THREE from 'three';
+import type {
+  CameraMode,
+  FlightMode,
+  GimbalZoom,
+  ReplayState,
+  SihaFlightMode,
+  WeaponType,
+} from './types';
+import type { ReplayProjectileEvent } from './BallisticsManager';
+
+export interface ReplaySampleInput {
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  throttle: number;
+  speedKmh: number;
+  altitudeM: number;
+  pitchDeg: number;
+  rollDeg: number;
+  headingDeg: number;
+  flightMode: FlightMode;
+  motorsArmed: boolean;
+  droneVisible?: boolean;
+  cameraMode?: CameraMode;
+  gimbalYaw?: number;
+  gimbalPitch?: number;
+  gimbalZoom?: GimbalZoom;
+  flirEnabled?: boolean;
+  laserActive?: boolean;
+  laserDistM?: number;
+  afterburner?: number;
+  gForce?: number;
+  aoaDeg?: number;
+  mach?: number;
+  airspeedKts?: number;
+  stallWarning?: boolean;
+  sihaFlightMode?: SihaFlightMode;
+  activeWeaponIdx?: number;
+  ammo0?: number;
+  ammo1?: number;
+  ammo2?: number;
+  kamikazeDestroyed?: number;
+  kamikazeDronesRem?: number;
+  sihaDestroyed?: number;
+}
+
+export interface ReplayExplosionEvent {
+  time: number;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+}
+
+export interface ReplayBombDropEvent {
+  time: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+export interface InterpolatedReplayFrame {
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  throttle: number;
+  speedKmh: number;
+  altitudeM: number;
+  pitchDeg: number;
+  rollDeg: number;
+  headingDeg: number;
+  flightMode: FlightMode;
+  motorsArmed: boolean;
+  droneVisible: boolean;
+  cameraMode: CameraMode;
+  gimbalYaw: number;
+  gimbalPitch: number;
+  gimbalZoom: GimbalZoom;
+  flirEnabled: boolean;
+  laserActive: boolean;
+  laserDistM: number;
+  afterburner: number;
+  gForce: number;
+  aoaDeg: number;
+  mach: number;
+  airspeedKts: number;
+  stallWarning: boolean;
+  sihaFlightMode: SihaFlightMode;
+  activeWeaponIdx: number;
+  ammo0: number;
+  ammo1: number;
+  ammo2: number;
+  kamikazeDestroyed: number;
+  kamikazeDronesRem: number;
+  sihaDestroyed: number;
+}
+
+const SAMPLE_HZ = 60;
+const SAMPLE_INTERVAL = 1 / SAMPLE_HZ;
+const MAX_SECONDS = 30;
+const CAPACITY = SAMPLE_HZ * MAX_SECONDS; // 1800 samples (30s @ 60Hz)
+
+const CAMERA_MODES: CameraMode[] = ['fpv', 'gopro', 'chase', 'los', 'gimbal'];
+
+function encodeCameraMode(mode?: CameraMode): number {
+  const idx = mode ? CAMERA_MODES.indexOf(mode) : 0;
+  return idx >= 0 ? idx : 0;
+}
+
+function decodeCameraMode(code: number): CameraMode {
+  return CAMERA_MODES[code] ?? 'fpv';
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function lerpAngleDeg(a: number, b: number, t: number): number {
+  const diff = ((((b - a) % 360) + 540) % 360) - 180;
+  return (((a + diff * t) % 360) + 360) % 360;
+}
+
+export class ReplayManager {
+  // Pre-allocated typed ring buffers for zero-GC recording
+  private px = new Float32Array(CAPACITY);
+  private py = new Float32Array(CAPACITY);
+  private pz = new Float32Array(CAPACITY);
+
+  private vx = new Float32Array(CAPACITY);
+  private vy = new Float32Array(CAPACITY);
+  private vz = new Float32Array(CAPACITY);
+
+  private qx = new Float32Array(CAPACITY);
+  private qy = new Float32Array(CAPACITY);
+  private qz = new Float32Array(CAPACITY);
+  private qw = new Float32Array(CAPACITY);
+
+  private throttle = new Float32Array(CAPACITY);
+  private speedKmh = new Float32Array(CAPACITY);
+  private altitudeM = new Float32Array(CAPACITY);
+  private pitchDeg = new Float32Array(CAPACITY);
+  private rollDeg = new Float32Array(CAPACITY);
+  private headingDeg = new Float32Array(CAPACITY);
+  private flightMode = new Uint8Array(CAPACITY); // 0 = ACRO, 1 = ANGLE
+  private motorsArmed = new Uint8Array(CAPACITY); // 0 or 1
+
+  // Extended aircraft / camera / weapon / mission state buffers
+  private droneVisible = new Uint8Array(CAPACITY);
+  private cameraModeBuf = new Uint8Array(CAPACITY);
+  private gimbalYaw = new Float32Array(CAPACITY);
+  private gimbalPitch = new Float32Array(CAPACITY);
+  private gimbalZoom = new Uint8Array(CAPACITY);
+  private flirEnabled = new Uint8Array(CAPACITY);
+  private laserActive = new Uint8Array(CAPACITY);
+  private laserDistM = new Float32Array(CAPACITY);
+
+  private afterburner = new Float32Array(CAPACITY);
+  private gForce = new Float32Array(CAPACITY);
+  private aoaDeg = new Float32Array(CAPACITY);
+  private mach = new Float32Array(CAPACITY);
+  private airspeedKts = new Float32Array(CAPACITY);
+  private stallWarning = new Uint8Array(CAPACITY);
+  private sihaFlightMode = new Uint8Array(CAPACITY); // 0 = CRUISE, 1 = LOITER
+
+  private activeWeaponIdx = new Uint8Array(CAPACITY);
+  private ammo0 = new Uint16Array(CAPACITY);
+  private ammo1 = new Uint16Array(CAPACITY);
+  private ammo2 = new Uint16Array(CAPACITY);
+
+  private kamikazeDestroyed = new Uint16Array(CAPACITY);
+  private kamikazeDronesRem = new Uint16Array(CAPACITY);
+  private sihaDestroyed = new Uint16Array(CAPACITY);
+
+  private writeIndex = 0;
+  private count = 0;
+  private recordAccumulator = 0;
+  private recordedTimeSec = 0;
+  private explosionEvents: ReplayExplosionEvent[] = [];
+  private bombDropEvents: ReplayBombDropEvent[] = [];
+  private projectileFireEvents: ReplayProjectileEvent[] = [];
+
+  private active = false;
+  private paused = false;
+  private playbackTimeSec = 0;
+
+  private posA = new THREE.Vector3();
+  private posB = new THREE.Vector3();
+  private velA = new THREE.Vector3();
+  private velB = new THREE.Vector3();
+  private quatA = new THREE.Quaternion();
+  private quatB = new THREE.Quaternion();
+  private outFrame: InterpolatedReplayFrame = {
+    position: new THREE.Vector3(),
+    velocity: new THREE.Vector3(),
+    quaternion: new THREE.Quaternion(),
+    throttle: 0,
+    speedKmh: 0,
+    altitudeM: 0,
+    pitchDeg: 0,
+    rollDeg: 0,
+    headingDeg: 0,
+    flightMode: 'ACRO',
+    motorsArmed: true,
+    droneVisible: true,
+    cameraMode: 'fpv',
+    gimbalYaw: 0,
+    gimbalPitch: -62,
+    gimbalZoom: 1,
+    flirEnabled: false,
+    laserActive: false,
+    laserDistM: 0,
+    afterburner: 0,
+    gForce: 1,
+    aoaDeg: 0,
+    mach: 0,
+    airspeedKts: 0,
+    stallWarning: false,
+    sihaFlightMode: 'CRUISE',
+    activeWeaponIdx: 0,
+    ammo0: 0,
+    ammo1: 0,
+    ammo2: 0,
+    kamikazeDestroyed: 0,
+    kamikazeDronesRem: 0,
+    sihaDestroyed: 0,
+  };
+
+  public reset(): void {
+    this.writeIndex = 0;
+    this.count = 0;
+    this.recordAccumulator = 0;
+    this.recordedTimeSec = 0;
+    this.explosionEvents = [];
+    this.bombDropEvents = [];
+    this.projectileFireEvents = [];
+    this.active = false;
+    this.paused = false;
+    this.playbackTimeSec = 0;
+  }
+
+  public getPlaybackTimeSec(): number {
+    return this.playbackTimeSec;
+  }
+
+  public getRecordedTimeSec(): number {
+    return this.recordedTimeSec;
+  }
+
+  public getWindowStartSec(): number {
+    return Math.max(0, this.recordedTimeSec - this.getDurationSec());
+  }
+
+  public recordExplosion(x: number, y: number, z: number, scale = 1.0): void {
+    if (this.active) return;
+    this.explosionEvents.push({
+      time: this.recordedTimeSec,
+      x,
+      y,
+      z,
+      scale,
+    });
+    this.pruneOldEvents();
+  }
+
+  public recordBombDrop(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number
+  ): void {
+    if (this.active) return;
+    this.bombDropEvents.push({
+      time: this.recordedTimeSec,
+      x,
+      y,
+      z,
+      vx,
+      vy,
+      vz,
+    });
+    this.pruneOldEvents();
+  }
+
+  public recordProjectileFire(
+    weaponId: WeaponType,
+    spawnPos: THREE.Vector3,
+    initVel: THREE.Vector3,
+    targetPoint: THREE.Vector3 | null
+  ): void {
+    if (this.active) return;
+    this.projectileFireEvents.push({
+      time: this.recordedTimeSec,
+      weaponId,
+      x: spawnPos.x,
+      y: spawnPos.y,
+      z: spawnPos.z,
+      vx: initVel.x,
+      vy: initVel.y,
+      vz: initVel.z,
+      hasTarget: targetPoint !== null,
+      targetX: targetPoint ? targetPoint.x : 0,
+      targetY: targetPoint ? targetPoint.y : 0,
+      targetZ: targetPoint ? targetPoint.z : 0,
+    });
+    this.pruneOldEvents();
+  }
+
+  private pruneOldEvents(): void {
+    const minValidTime = this.recordedTimeSec - MAX_SECONDS;
+
+    if (this.explosionEvents.length > 0) {
+      let dropCount = 0;
+      while (
+        dropCount < this.explosionEvents.length &&
+        this.explosionEvents[dropCount].time < minValidTime
+      ) {
+        dropCount++;
+      }
+      if (dropCount > 0) {
+        this.explosionEvents.splice(0, dropCount);
+      }
+    }
+
+    if (this.bombDropEvents.length > 0) {
+      let dropCount = 0;
+      while (
+        dropCount < this.bombDropEvents.length &&
+        this.bombDropEvents[dropCount].time < minValidTime
+      ) {
+        dropCount++;
+      }
+      if (dropCount > 0) {
+        this.bombDropEvents.splice(0, dropCount);
+      }
+    }
+
+    if (this.projectileFireEvents.length > 0) {
+      let dropCount = 0;
+      while (
+        dropCount < this.projectileFireEvents.length &&
+        this.projectileFireEvents[dropCount].time < minValidTime
+      ) {
+        dropCount++;
+      }
+      if (dropCount > 0) {
+        this.projectileFireEvents.splice(0, dropCount);
+      }
+    }
+  }
+
+  public getAllProjectileFireEventsNormalized(): ReplayProjectileEvent[] {
+    if (this.count < 2 || this.projectileFireEvents.length === 0) return [];
+    const duration = this.getDurationSec();
+    const windowStart = this.recordedTimeSec - duration;
+    const result: ReplayProjectileEvent[] = [];
+    for (const ev of this.projectileFireEvents) {
+      const rel = ev.time - windowStart;
+      if (rel >= 0 && rel <= duration + 0.05) {
+        result.push({
+          ...ev,
+          time: clamp(rel, 0, duration),
+        });
+      }
+    }
+    return result;
+  }
+
+  public getProjectileFireEventsInWindow(
+    prevTimeSec: number,
+    currTimeSec: number
+  ): ReplayProjectileEvent[] {
+    if (!this.active || this.count < 2 || this.projectileFireEvents.length === 0) {
+      return [];
+    }
+    const duration = this.getDurationSec();
+    const windowStart = this.recordedTimeSec - duration;
+    const hits: ReplayProjectileEvent[] = [];
+    const wrapped = currTimeSec < prevTimeSec;
+
+    for (const ev of this.projectileFireEvents) {
+      const rel = ev.time - windowStart;
+      if (rel < 0 || rel > duration) continue;
+      if (!wrapped) {
+        if (rel > prevTimeSec && rel <= currTimeSec) {
+          hits.push({ ...ev, time: rel });
+        }
+      } else if (rel > prevTimeSec || rel <= currTimeSec) {
+        hits.push({ ...ev, time: rel });
+      }
+    }
+    return hits;
+  }
+
+  public getAllBombDropEventsNormalized(): ReplayBombDropEvent[] {
+    if (this.count < 2 || this.bombDropEvents.length === 0) return [];
+    const duration = this.getDurationSec();
+    const windowStart = this.recordedTimeSec - duration;
+    const result: ReplayBombDropEvent[] = [];
+    for (const ev of this.bombDropEvents) {
+      const rel = ev.time - windowStart;
+      if (rel >= 0 && rel <= duration + 0.05) {
+        result.push({
+          ...ev,
+          time: clamp(rel, 0, duration),
+        });
+      }
+    }
+    return result;
+  }
+
+  public getBombDropEventsInWindow(
+    prevTimeSec: number,
+    currTimeSec: number
+  ): ReplayBombDropEvent[] {
+    if (!this.active || this.count < 2 || this.bombDropEvents.length === 0) {
+      return [];
+    }
+    const duration = this.getDurationSec();
+    const windowStart = this.recordedTimeSec - duration;
+    const hits: ReplayBombDropEvent[] = [];
+    const wrapped = currTimeSec < prevTimeSec;
+
+    for (const ev of this.bombDropEvents) {
+      const rel = ev.time - windowStart;
+      if (rel < 0 || rel > duration) continue;
+      if (!wrapped) {
+        if (rel > prevTimeSec && rel <= currTimeSec) {
+          hits.push({ ...ev, time: rel });
+        }
+      } else if (rel > prevTimeSec || rel <= currTimeSec) {
+        hits.push({ ...ev, time: rel });
+      }
+    }
+    return hits;
+  }
+
+  public getAllExplosionEventsNormalized(): ReplayExplosionEvent[] {
+    if (this.count < 2 || this.explosionEvents.length === 0) return [];
+    const duration = this.getDurationSec();
+    const windowStart = this.recordedTimeSec - duration;
+    const result: ReplayExplosionEvent[] = [];
+    for (const ev of this.explosionEvents) {
+      const rel = ev.time - windowStart;
+      if (rel >= 0 && rel <= duration + 0.05) {
+        result.push({
+          ...ev,
+          time: clamp(rel, 0, duration),
+        });
+      }
+    }
+    return result;
+  }
+
+  public getExplosionEventsInWindow(
+    prevTimeSec: number,
+    currTimeSec: number
+  ): ReplayExplosionEvent[] {
+    if (!this.active || this.count < 2 || this.explosionEvents.length === 0) {
+      return [];
+    }
+    const duration = this.getDurationSec();
+    const windowStart = this.recordedTimeSec - duration;
+    const hits: ReplayExplosionEvent[] = [];
+    const wrapped = currTimeSec < prevTimeSec;
+
+    for (const ev of this.explosionEvents) {
+      const rel = ev.time - windowStart;
+      if (rel < 0 || rel > duration) continue;
+      if (!wrapped) {
+        if (rel > prevTimeSec && rel <= currTimeSec) {
+          hits.push({ ...ev, time: rel });
+        }
+      } else if (rel > prevTimeSec || rel <= currTimeSec) {
+        hits.push({ ...ev, time: rel });
+      }
+    }
+    return hits;
+  }
+
+  public isActive(): boolean {
+    return this.active;
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  public hasFrames(): boolean {
+    return this.count >= 2;
+  }
+
+  public getDurationSec(): number {
+    return this.count < 2 ? 0 : (this.count - 1) * SAMPLE_INTERVAL;
+  }
+
+  public recordStep(dt: number, sample: ReplaySampleInput): void {
+    if (this.active) return;
+
+    if (this.count === 0) {
+      this.pushSample(sample);
+      this.recordAccumulator = 0;
+      return;
+    }
+
+    this.recordAccumulator += dt;
+    if (this.recordAccumulator >= SAMPLE_INTERVAL) {
+      this.recordAccumulator = Math.min(this.recordAccumulator - SAMPLE_INTERVAL, SAMPLE_INTERVAL);
+      this.pushSample(sample);
+    }
+  }
+
+  private pushSample(s: ReplaySampleInput): void {
+    const idx = this.writeIndex;
+    this.px[idx] = s.position.x;
+    this.py[idx] = s.position.y;
+    this.pz[idx] = s.position.z;
+
+    this.vx[idx] = s.velocity.x;
+    this.vy[idx] = s.velocity.y;
+    this.vz[idx] = s.velocity.z;
+
+    this.qx[idx] = s.quaternion.x;
+    this.qy[idx] = s.quaternion.y;
+    this.qz[idx] = s.quaternion.z;
+    this.qw[idx] = s.quaternion.w;
+
+    this.throttle[idx] = s.throttle;
+    this.speedKmh[idx] = s.speedKmh;
+    this.altitudeM[idx] = s.altitudeM;
+    this.pitchDeg[idx] = s.pitchDeg;
+    this.rollDeg[idx] = s.rollDeg;
+    this.headingDeg[idx] = s.headingDeg;
+    this.flightMode[idx] = s.flightMode === 'ANGLE' ? 1 : 0;
+    this.motorsArmed[idx] = s.motorsArmed ? 1 : 0;
+
+    this.droneVisible[idx] = s.droneVisible === false ? 0 : 1;
+    this.cameraModeBuf[idx] = encodeCameraMode(s.cameraMode);
+    this.gimbalYaw[idx] = s.gimbalYaw ?? 0;
+    this.gimbalPitch[idx] = s.gimbalPitch ?? -62;
+    this.gimbalZoom[idx] = s.gimbalZoom ?? 1;
+    this.flirEnabled[idx] = s.flirEnabled ? 1 : 0;
+    this.laserActive[idx] = s.laserActive ? 1 : 0;
+    this.laserDistM[idx] = s.laserDistM ?? 0;
+
+    this.afterburner[idx] = s.afterburner ?? 0;
+    this.gForce[idx] = s.gForce ?? 1;
+    this.aoaDeg[idx] = s.aoaDeg ?? 0;
+    this.mach[idx] = s.mach ?? 0;
+    this.airspeedKts[idx] = s.airspeedKts ?? s.speedKmh / 1.852;
+    this.stallWarning[idx] = s.stallWarning ? 1 : 0;
+    this.sihaFlightMode[idx] = s.sihaFlightMode === 'LOITER' ? 1 : 0;
+
+    this.activeWeaponIdx[idx] = s.activeWeaponIdx ?? 0;
+    this.ammo0[idx] = s.ammo0 ?? 0;
+    this.ammo1[idx] = s.ammo1 ?? 0;
+    this.ammo2[idx] = s.ammo2 ?? 0;
+
+    this.kamikazeDestroyed[idx] = s.kamikazeDestroyed ?? 0;
+    this.kamikazeDronesRem[idx] = s.kamikazeDronesRem ?? 0;
+    this.sihaDestroyed[idx] = s.sihaDestroyed ?? 0;
+
+    this.writeIndex = (this.writeIndex + 1) % CAPACITY;
+    if (this.count < CAPACITY) {
+      this.count++;
+    }
+    if (this.count > 1) {
+      this.recordedTimeSec += SAMPLE_INTERVAL;
+      this.pruneOldEvents();
+    }
+  }
+
+  public startReplay(): boolean {
+    if (this.count < 2) return false;
+    this.active = true;
+    this.paused = false;
+    this.playbackTimeSec = 0;
+    return true;
+  }
+
+  public exitReplay(): void {
+    this.active = false;
+    this.paused = false;
+  }
+
+  public togglePause(): boolean {
+    if (!this.active) return false;
+    this.paused = !this.paused;
+    return this.paused;
+  }
+
+  public seek(progress01: number): void {
+    if (!this.active || this.count < 2) return;
+    const duration = this.getDurationSec();
+    this.playbackTimeSec = clamp(progress01, 0, 1) * duration;
+  }
+
+  public advance(dt: number): InterpolatedReplayFrame | null {
+    if (!this.active || this.count < 2) return null;
+
+    const duration = this.getDurationSec();
+    if (!this.paused && duration > 0 && dt > 0) {
+      this.playbackTimeSec += dt;
+      if (this.playbackTimeSec > duration) {
+        this.playbackTimeSec = this.playbackTimeSec % duration;
+      }
+    }
+
+    return this.sampleAtCurrentTime();
+  }
+
+  public sampleAtCurrentTime(): InterpolatedReplayFrame | null {
+    if (!this.active || this.count < 2) return null;
+    return this.sampleAtTime(this.playbackTimeSec);
+  }
+
+  public sampleAtTime(timeSec: number): InterpolatedReplayFrame | null {
+    if (this.count < 2) return null;
+
+    const fIdx = clamp(timeSec / SAMPLE_INTERVAL, 0, this.count - 1);
+    const i0 = Math.floor(fIdx);
+    const i1 = Math.min(i0 + 1, this.count - 1);
+    const alpha = fIdx - i0;
+
+    const oldest = this.count < CAPACITY ? 0 : this.writeIndex;
+    const r0 = (oldest + i0) % CAPACITY;
+    const r1 = (oldest + i1) % CAPACITY;
+
+    this.posA.set(this.px[r0], this.py[r0], this.pz[r0]);
+    this.posB.set(this.px[r1], this.py[r1], this.pz[r1]);
+    this.outFrame.position.copy(this.posA).lerp(this.posB, alpha);
+
+    this.velA.set(this.vx[r0], this.vy[r0], this.vz[r0]);
+    this.velB.set(this.vx[r1], this.vy[r1], this.vz[r1]);
+    this.outFrame.velocity.copy(this.velA).lerp(this.velB, alpha);
+
+    this.quatA.set(this.qx[r0], this.qy[r0], this.qz[r0], this.qw[r0]);
+    this.quatB.set(this.qx[r1], this.qy[r1], this.qz[r1], this.qw[r1]);
+    this.outFrame.quaternion.copy(this.quatA).slerp(this.quatB, alpha);
+
+    this.outFrame.throttle = this.throttle[r0] + (this.throttle[r1] - this.throttle[r0]) * alpha;
+    this.outFrame.speedKmh = this.speedKmh[r0] + (this.speedKmh[r1] - this.speedKmh[r0]) * alpha;
+    this.outFrame.altitudeM = this.altitudeM[r0] + (this.altitudeM[r1] - this.altitudeM[r0]) * alpha;
+    this.outFrame.pitchDeg = this.pitchDeg[r0] + (this.pitchDeg[r1] - this.pitchDeg[r0]) * alpha;
+    this.outFrame.rollDeg = this.rollDeg[r0] + (this.rollDeg[r1] - this.rollDeg[r0]) * alpha;
+    this.outFrame.headingDeg = lerpAngleDeg(this.headingDeg[r0], this.headingDeg[r1], alpha);
+    this.outFrame.flightMode = this.flightMode[r0] === 1 ? 'ANGLE' : 'ACRO';
+    this.outFrame.motorsArmed = this.motorsArmed[r0] === 1;
+
+    this.outFrame.droneVisible = this.droneVisible[r0] === 1;
+    this.outFrame.cameraMode = decodeCameraMode(this.cameraModeBuf[r0]);
+    this.outFrame.gimbalYaw = this.gimbalYaw[r0] + (this.gimbalYaw[r1] - this.gimbalYaw[r0]) * alpha;
+    this.outFrame.gimbalPitch = this.gimbalPitch[r0] + (this.gimbalPitch[r1] - this.gimbalPitch[r0]) * alpha;
+    const rawZoom = this.gimbalZoom[r0];
+    this.outFrame.gimbalZoom = rawZoom === 8 ? 8 : rawZoom === 4 ? 4 : 1;
+    this.outFrame.flirEnabled = this.flirEnabled[r0] === 1;
+    this.outFrame.laserActive = this.laserActive[r0] === 1;
+    this.outFrame.laserDistM = this.laserDistM[r0];
+
+    this.outFrame.afterburner = this.afterburner[r0] + (this.afterburner[r1] - this.afterburner[r0]) * alpha;
+    this.outFrame.gForce = this.gForce[r0] + (this.gForce[r1] - this.gForce[r0]) * alpha;
+    this.outFrame.aoaDeg = this.aoaDeg[r0] + (this.aoaDeg[r1] - this.aoaDeg[r0]) * alpha;
+    this.outFrame.mach = this.mach[r0] + (this.mach[r1] - this.mach[r0]) * alpha;
+    this.outFrame.airspeedKts = this.airspeedKts[r0] + (this.airspeedKts[r1] - this.airspeedKts[r0]) * alpha;
+    this.outFrame.stallWarning = this.stallWarning[r0] === 1;
+    this.outFrame.sihaFlightMode = this.sihaFlightMode[r0] === 1 ? 'LOITER' : 'CRUISE';
+
+    this.outFrame.activeWeaponIdx = this.activeWeaponIdx[r0];
+    this.outFrame.ammo0 = this.ammo0[r0];
+    this.outFrame.ammo1 = this.ammo1[r0];
+    this.outFrame.ammo2 = this.ammo2[r0];
+
+    this.outFrame.kamikazeDestroyed = this.kamikazeDestroyed[r0];
+    this.outFrame.kamikazeDronesRem = this.kamikazeDronesRem[r0];
+    this.outFrame.sihaDestroyed = this.sihaDestroyed[r0];
+
+    return this.outFrame;
+  }
+
+  public getState(): ReplayState {
+    if (!this.active || this.count < 2) {
+      return {
+        active: false,
+        paused: false,
+        currentTimeSec: 0,
+        durationSec: this.getDurationSec(),
+        progress: 0,
+      };
+    }
+
+    const duration = this.getDurationSec();
+    const current = clamp(this.playbackTimeSec, 0, duration);
+    const progress = duration > 0 ? clamp(current / duration, 0, 1) : 0;
+
+    return {
+      active: true,
+      paused: this.paused,
+      currentTimeSec: Math.round(current * 100) / 100,
+      durationSec: Math.round(duration * 100) / 100,
+      progress: Math.round(progress * 1000) / 1000,
+    };
+  }
+}
