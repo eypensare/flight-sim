@@ -107,6 +107,7 @@ export function BaseHud({
   const exportState = replay?.exportState;
   const isRecording = Boolean(exportState?.recording);
   const exportPct = Math.min(100, Math.max(0, Math.round((exportState?.progress ?? 0) * 100)));
+  const blurClass = isTouchDevice ? '' : 'backdrop-blur-md';
 
   const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -118,14 +119,16 @@ export function BaseHud({
 
   return (
     <div
-      className="pointer-events-none relative w-full h-full p-4 sm:p-6 flex flex-col justify-between"
+      className={`pointer-events-none relative w-full h-full flex flex-col justify-between ${
+        isTouchDevice ? 'p-2.5 sm:p-4' : 'p-4 sm:p-6'
+      }`}
       style={OSD_TEXT_STYLE}
     >
       {/* TOP BAR */}
       <div className="flex items-start justify-between text-xs sm:text-sm tracking-wider">
         <div className="flex flex-col gap-1.5">
           {isReplay && (
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#09090b]/80 border border-white/10 backdrop-blur-md">
+            <div className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#09090b]/80 border border-white/10 ${blurClass}`}>
               {replay.paused ? (
                 <span className="text-zinc-200 font-bold text-xs tracking-[0.16em]">
                   ❚❚ REPLAY DURAKLATILDI
@@ -148,22 +151,22 @@ export function BaseHud({
                 <span className={`px-1.5 py-0.5 rounded-[3px] border text-[11px] font-bold ${accentTagClass}`}>
                   {modeTag}
                 </span>
-                <span className="px-1.5 py-0.5 rounded-[3px] border border-white/25 bg-zinc-950/75 text-[11px] text-zinc-100 backdrop-blur-md">
+                <span className={`px-1.5 py-0.5 rounded-[3px] border border-white/25 bg-zinc-950/75 text-[11px] text-zinc-100 ${blurClass}`}>
                   CAM {camLabel}
                 </span>
                 {telemetry.gamepadConnected && (
-                  <span className="px-1.5 py-0.5 rounded-[3px] border border-white/25 bg-zinc-950/75 text-[11px] text-zinc-100 backdrop-blur-md">
+                  <span className={`px-1.5 py-0.5 rounded-[3px] border border-white/25 bg-zinc-950/75 text-[11px] text-zinc-100 ${blurClass}`}>
                     GP
                   </span>
                 )}
                 {telemetry.headlightOn && (
-                  <span className="px-1.5 py-0.5 rounded-[3px] border border-white/60 bg-zinc-950/80 text-[11px] font-bold backdrop-blur-md">
+                  <span className={`px-1.5 py-0.5 rounded-[3px] border border-white/60 bg-zinc-950/80 text-[11px] font-bold ${blurClass}`}>
                     FAR
                   </span>
                 )}
               </div>
               {telemetry.mapName && (
-                <div className="inline-block w-fit px-2 py-0.5 rounded bg-zinc-950/65 border border-white/15 text-[10px] tracking-[0.16em] uppercase text-zinc-100 backdrop-blur-md">
+                <div className={`inline-block w-fit px-2 py-0.5 rounded bg-zinc-950/65 border border-white/15 text-[10px] tracking-[0.16em] uppercase text-zinc-100 ${blurClass}`}>
                   {telemetry.mapName}
                 </div>
               )}
@@ -174,7 +177,7 @@ export function BaseHud({
         {/* Top-Center */}
         <div className="flex flex-col items-center gap-1.5">
           {!isGoPro && !minimalCorners && (
-            <div className="px-2.5 py-0.5 rounded-md bg-zinc-950/65 border border-white/15 backdrop-blur-md text-sm sm:text-base font-bold tracking-[0.16em]">
+            <div className={`px-2.5 py-0.5 rounded-md bg-zinc-950/65 border border-white/15 text-sm sm:text-base font-bold tracking-[0.16em] ${blurClass}`}>
               {formatFlightTime(telemetry.flightTimeSec)}
             </div>
           )}
@@ -213,7 +216,7 @@ export function BaseHud({
         {/* Top-Right Compass */}
         <div className="text-right text-xs sm:text-sm tracking-widest min-w-[74px]">
           {!isGoPro && !hideTopRightCompass && (
-            <div className="inline-block px-2.5 py-0.5 rounded-md bg-zinc-950/65 border border-white/15 backdrop-blur-md font-semibold">
+            <div className={`inline-block px-2.5 py-0.5 rounded-md bg-zinc-950/65 border border-white/15 font-semibold ${blurClass}`}>
               <span className="tabular-nums">{String(heading).padStart(3, '0')}°</span>{' '}
               <span className="text-zinc-200">{cardinal}</span>
             </div>
@@ -228,7 +231,7 @@ export function BaseHud({
       {isReplay ? (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto mx-auto w-full max-w-[96vw] xl:max-w-6xl rounded-lg bg-[#09090b]/85 backdrop-blur-md border border-white/10 px-3 py-2 shadow-2xl flex flex-nowrap items-center gap-2 text-xs whitespace-nowrap overflow-x-auto"
+          className={`pointer-events-auto mx-auto w-full max-w-[96vw] xl:max-w-6xl rounded-lg bg-[#09090b]/85 border border-white/10 px-3 py-2 shadow-2xl flex flex-nowrap items-center gap-2 text-xs whitespace-nowrap overflow-x-auto ${blurClass}`}
           style={{ textShadow: 'none' }}
         >
           <button
