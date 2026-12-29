@@ -53,6 +53,7 @@ export function FpvOsd({
   const isGoPro = cameraMode === 'gopro';
   const isGimbal = cameraMode === 'gimbal';
   const isTouchDevice = useIsTouchDevice();
+  const blurClass = isTouchDevice ? '' : 'backdrop-blur-md';
   const isReplay = Boolean(telemetry.replay?.active);
   const canLockPointer = !isTouchDevice && phase === 'playing' && !isReplay && !telemetry.pointerLocked;
 
@@ -124,7 +125,7 @@ export function FpvOsd({
     <>
       {isSihaMode && !isJetMode && siha && !isReplay && (
         <div
-          className={`inline-flex items-center gap-2.5 px-3 py-1 rounded-md border backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.55)] ${
+          className={`inline-flex items-center gap-2.5 px-3 py-1 rounded-md border shadow-[0_2px_10px_rgba(0,0,0,0.55)] ${blurClass} ${
             isGimbal
               ? 'border-emerald-400/50 bg-emerald-950/75 text-emerald-100'
               : 'border-white/25 bg-zinc-950/78 text-white'
@@ -142,7 +143,7 @@ export function FpvOsd({
       )}
 
       {isKamikaze && telemetry.kamikaze && !isReplay && (
-        <div className="inline-flex items-center gap-2.5 px-3 py-1 rounded-md border border-white/20 bg-zinc-950/78 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.55)]">
+        <div className={`inline-flex items-center gap-2.5 px-3 py-1 rounded-md border border-white/20 bg-zinc-950/78 shadow-[0_2px_10px_rgba(0,0,0,0.55)] ${blurClass}`}>
           <span
             className="inline-flex items-center justify-center w-4 h-4 text-orange-400 font-bold leading-none"
             style={{
@@ -192,7 +193,7 @@ export function FpvOsd({
           return (
             <div
               key={w.id}
-              className={`min-w-[126px] px-2.5 py-1.5 rounded-lg border text-[11px] tabular-nums backdrop-blur-md transition-colors ${
+              className={`min-w-[126px] px-2.5 py-1.5 rounded-lg border text-[11px] tabular-nums transition-colors ${blurClass} ${
                 active
                   ? 'border-emerald-300/80 bg-zinc-950/82 text-white font-bold'
                   : 'border-white/12 bg-zinc-950/60 text-zinc-300 font-medium'
@@ -226,7 +227,7 @@ export function FpvOsd({
         })}
       </div>
     ) : (
-      <div className="flex items-center gap-4 px-3 py-1.5 rounded-xl bg-zinc-950/75 border border-white/20 backdrop-blur-md shadow-[0_2px_12px_rgba(0,0,0,0.65)] text-zinc-100">
+      <div className={`flex items-center gap-4 px-3 py-1.5 rounded-xl bg-zinc-950/75 border border-white/20 shadow-[0_2px_12px_rgba(0,0,0,0.65)] text-zinc-100 ${blurClass}`}>
         <div
           className={`flex items-center gap-1.5 font-bold ${
             (telemetry.mode === 'fly' && telemetry.healthPct <= 30) || !telemetry.motorsArmed
@@ -325,7 +326,9 @@ export function FpvOsd({
         canLockPointer ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
       }`}
     >
-      {!isJetMode && !isSihaMode && <FpvAnalogOverlay telemetry={telemetry} isFpv={isFpvCam} />}
+      {!isJetMode && !isSihaMode && (
+        <FpvAnalogOverlay telemetry={telemetry} isFpv={isFpvCam} isTouchDevice={isTouchDevice} />
+      )}
       {isSihaMode && <SihaGimbalOverlay isGimbal={isGimbal} />}
 
       <BaseHud
@@ -356,11 +359,11 @@ export function FpvOsd({
         hideShortcutDock={isTouchDevice && !showShortcuts}
       >
         {isSihaMode ? (
-          <SihaHud telemetry={telemetry} />
+          <SihaHud telemetry={telemetry} isTouchDevice={isTouchDevice} />
         ) : isJetMode ? (
-          <JetHud telemetry={telemetry} />
+          <JetHud telemetry={telemetry} isTouchDevice={isTouchDevice} />
         ) : (
-          <FpvHud telemetry={telemetry} isFpv={isFpvCam} isReplay={isReplay} />
+          <FpvHud telemetry={telemetry} isFpv={isFpvCam} isReplay={isReplay} isTouchDevice={isTouchDevice} />
         )}
       </BaseHud>
 
