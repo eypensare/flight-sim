@@ -138,6 +138,9 @@ export interface AircraftTelemetry {
   ccipScreen?: { x: number; y: number; visible: boolean; inRange: boolean };
   lockedTargetScreen?: { x: number; y: number; visible: boolean; distanceM: number };
   fpm?: FpmTelemetry;
+  maxG?: number;
+  peakMach?: number;
+  peakAirspeedKts?: number;
 }
 export type DifficultyMode = 'realistic' | 'easy';
 export type MenuScreen = 'title' | 'setup' | 'playing';
@@ -426,6 +429,8 @@ export interface TelemetryData {
   aircraftId?: AircraftId;
   aircraft?: AircraftTelemetry;
   statusBanner?: string;
+  hudHidden?: boolean;
+  maxGForce?: number;
 }
 
 export interface CityColliderBox {
