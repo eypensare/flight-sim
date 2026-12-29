@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FpvEngine } from './engine/FpvEngine';
+import type { InputManager } from './engine/InputManager';
 import {
   DEFAULT_GAME_SETTINGS,
   type AircraftId,
@@ -19,6 +20,7 @@ import {
 import { MainMenu } from './ui/MainMenu';
 import { FpvOsd } from './ui/FpvOsd';
 import { PauseOverlay } from './ui/PauseOverlay';
+import { OrientationGuard } from './ui/OrientationGuard';
 
 const SETTINGS_STORAGE_KEY = 'fpv_drone_settings_v6';
 
@@ -188,6 +190,7 @@ export interface FlightStats {
 export function App(): React.ReactElement {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FpvEngine | null>(null);
+  const [inputManager, setInputManager] = useState<InputManager | null>(null);
   const initialSettingsRef = useRef<GameSettings>(loadSettings());
 
   const [phase, setPhase] = useState<GamePhase>('menu');
@@ -294,6 +297,7 @@ export function App(): React.ReactElement {
     });
 
     engineRef.current = engine;
+    setInputManager(engine.getInputManager());
 
     engine
       .init()
@@ -317,6 +321,7 @@ export function App(): React.ReactElement {
     return () => {
       cancelled = true;
       engineRef.current = null;
+      setInputManager(null);
       engine.dispose();
     };
   }, []);
@@ -562,6 +567,7 @@ export function App(): React.ReactElement {
         <FpvOsd
           telemetry={telemetry}
           phase={phase}
+          inputManager={inputManager}
           onRequestPointerLock={handleRequestPointerLock}
           onToggleReplayPause={handleToggleReplayPause}
           onExitReplay={handleExitReplay}
@@ -596,6 +602,7 @@ export function App(): React.ReactElement {
             onToggleFlightMode={handleToggleFlightMode}
           />
         )}
+      <OrientationGuard />
     </div>
   );
 }
