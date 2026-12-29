@@ -62,21 +62,25 @@ export const FLIGHT_MODE_OPTIONS: Array<{
 ];
 
 export const KEY_REFERENCE: Array<{ keys: string; label: string }> = [
-  { keys: 'W / S', label: 'Gaz' },
+  { keys: 'W / S', label: 'Gaz / Afterburner' },
   { keys: 'A / D', label: 'Yaw' },
   { keys: 'Mouse / Oklar', label: 'Pitch / Roll' },
-  { keys: 'C', label: 'Kamera (FPV / GoPro / 3. Şahıs / LOS)' },
-  { keys: 'G / Sağ Tık', label: 'SİHA Alt Gimbal Kamera' },
-  { keys: 'Sol Tık / Space / B', label: 'SİHA Mühimmat Bırak' },
-  { keys: 'Z / X', label: 'Kamera eğimi (Tilt)' },
+  { keys: 'C / V', label: 'Kamera Değiştir' },
+  { keys: 'Sağ Tık + Fare', label: 'Serbest Bakış (Free Look)' },
+  { keys: 'Scroll', label: 'Optik Zoom' },
+  { keys: 'F1 / Y', label: 'HUD Gizle (Sinematik Mod)' },
+  { keys: 'G', label: 'SİHA Alt Gimbal Kamera' },
+  { keys: 'X', label: 'SİHA Lazer İşaretleme / Tilt +' },
+  { keys: 'Sol Tık / Space / B', label: 'Ateş Et / Mühimmat Bırak' },
+  { keys: 'Z / X', label: 'Kamera eğimi (Tilt) / Gimbal Zoom' },
   { keys: 'P', label: 'Anlık tekrar (Instant Replay)' },
   { keys: 'Space', label: 'Tekrarı oynat / duraklat' },
   { keys: 'M', label: 'Uçuş modu (ACRO / ANGLE)' },
-  { keys: 'L', label: 'Işık modu' },
+  { keys: 'L', label: 'Işık modu / SİHA Loiter' },
   { keys: 'F', label: 'Far' },
-  { keys: 'T', label: 'Spawn noktasını kaydet' },
+  { keys: 'T', label: 'Spawn kaydet / FLIR' },
   { keys: 'R', label: 'Yeniden başlat' },
-  { keys: 'H', label: 'Kısayol panelini aç / kapat' },
+  { keys: 'H', label: 'Kısayol dock\'u aç / kapat' },
   { keys: 'Esc', label: 'Duraklat / Devam' },
 ];
 
