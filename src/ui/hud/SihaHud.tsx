@@ -30,7 +30,13 @@ export function SihaGimbalOverlay({ isGimbal }: { isGimbal: boolean }): React.Re
   );
 }
 
-export function SihaHud({ telemetry }: { telemetry: TelemetryData }): React.ReactElement {
+export function SihaHud({
+  telemetry,
+  isTouchDevice = false,
+}: {
+  telemetry: TelemetryData;
+  isTouchDevice?: boolean;
+}): React.ReactElement {
   const isGimbal = telemetry.cameraMode === 'gimbal';
   const ac = telemetry.aircraft;
   const throttle = Math.min(100, Math.max(0, Math.round(telemetry.throttlePct)));
@@ -45,10 +51,16 @@ export function SihaHud({ telemetry }: { telemetry: TelemetryData }): React.Reac
   return (
     <div className="relative flex-1 flex items-center justify-between my-2">
       {/* LEFT: Throttle, Airspeed (KTS), Autopilot Mode */}
-      <div className="flex items-center gap-3.5 px-3 py-2.5 rounded-xl bg-zinc-950/70 border border-white/20 backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.55)]">
+      <div
+        className={`flex items-center border border-white/20 rounded-xl shadow-[0_4px_16px_rgba(0,0,0,0.55)] ${
+          isTouchDevice
+            ? 'gap-2.5 px-2.5 py-1.5 bg-zinc-950/60 scale-90 origin-left'
+            : 'gap-3.5 px-3 py-2.5 bg-zinc-950/70 backdrop-blur-md'
+        }`}
+      >
         <div className="flex flex-col items-center gap-1">
           <span className="text-[10px] tracking-widest text-zinc-200 font-semibold">THR</span>
-          <div className="relative w-2.5 h-28 sm:h-36 border border-emerald-200/75 bg-black/45">
+          <div className={`relative w-2.5 border border-emerald-200/75 bg-black/45 ${isTouchDevice ? 'h-20' : 'h-28 sm:h-36'}`}>
             <div
               className="absolute bottom-0 left-0 right-0 bg-emerald-300 transition-[height] duration-75"
               style={{ height: `${throttle}%` }}
@@ -77,14 +89,26 @@ export function SihaHud({ telemetry }: { telemetry: TelemetryData }): React.Reac
 
       {/* CENTER: Gimbal EO/FLIR Crosshair OR Projected CCIP Pipper */}
       {isGimbal ? (
-        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-64 h-64 sm:w-80 sm:h-80 flex items-center justify-center">
+        <div
+          className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center ${
+            isTouchDevice ? 'w-52 h-52' : 'w-64 h-64 sm:w-80 sm:h-80'
+          }`}
+        >
           <svg viewBox="-150 -150 300 300" className="w-full h-full overflow-visible" aria-hidden="true">
-            <defs>
-              <filter id="siha-hud-shadow" x="-25%" y="-25%" width="150%" height="150%">
-                <feDropShadow dx="0" dy="1" stdDeviation="1.2" floodColor="#000000" floodOpacity="0.95" />
-              </filter>
-            </defs>
-            <g stroke={flir ? '#ffffff' : '#6ee7b7'} strokeOpacity="0.92" strokeWidth="1.5" fill="none" filter="url(#siha-hud-shadow)">
+            {!isTouchDevice && (
+              <defs>
+                <filter id="siha-hud-shadow" x="-25%" y="-25%" width="150%" height="150%">
+                  <feDropShadow dx="0" dy="1" stdDeviation="1.2" floodColor="#000000" floodOpacity="0.95" />
+                </filter>
+              </defs>
+            )}
+            <g
+              stroke={flir ? '#ffffff' : '#6ee7b7'}
+              strokeOpacity="0.92"
+              strokeWidth="1.5"
+              fill="none"
+              filter={isTouchDevice ? undefined : 'url(#siha-hud-shadow)'}
+            >
               <circle cx="0" cy="0" r="46" strokeDasharray="6 6" strokeOpacity="0.75" />
               <path d="M -20,-12 L -20,-20 L -12,-20" />
               <path d="M 12,-20 L 20,-20 L 20,-12" />
@@ -116,12 +140,14 @@ export function SihaHud({ telemetry }: { telemetry: TelemetryData }): React.Reac
             style={{ left: `${ac.ccipScreen.x}%`, top: `${ac.ccipScreen.y}%` }}
           >
             <svg viewBox="-20 -20 40 40" className="w-full h-full">
-              <defs>
-                <filter id="siha-ccip-shadow" x="-30%" y="-30%" width="160%" height="160%">
-                  <feDropShadow dx="0" dy="1" stdDeviation="1.1" floodColor="#000000" floodOpacity="0.95" />
-                </filter>
-              </defs>
-              <g filter="url(#siha-ccip-shadow)">
+              {!isTouchDevice && (
+                <defs>
+                  <filter id="siha-ccip-shadow" x="-30%" y="-30%" width="160%" height="160%">
+                    <feDropShadow dx="0" dy="1" stdDeviation="1.1" floodColor="#000000" floodOpacity="0.95" />
+                  </filter>
+                </defs>
+              )}
+              <g filter={isTouchDevice ? undefined : 'url(#siha-ccip-shadow)'}>
                 <circle
                   cx="0"
                   cy="0"
@@ -143,7 +169,13 @@ export function SihaHud({ telemetry }: { telemetry: TelemetryData }): React.Reac
       )}
 
       {/* RIGHT: Altitude, AoA, Stall Warning */}
-      <div className="flex flex-col items-end gap-2.5 px-3 py-2.5 rounded-xl bg-zinc-950/70 border border-white/20 backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.55)]">
+      <div
+        className={`flex flex-col items-end border border-white/20 rounded-xl shadow-[0_4px_16px_rgba(0,0,0,0.55)] ${
+          isTouchDevice
+            ? 'gap-1.5 px-2.5 py-1.5 bg-zinc-950/60 scale-90 origin-right'
+            : 'gap-2.5 px-3 py-2.5 bg-zinc-950/70 backdrop-blur-md'
+        }`}
+      >
         <div className="text-right">
           <div className="text-[10px] tracking-[0.2em] text-emerald-200 font-semibold">ALT</div>
           <div className="flex items-baseline gap-1 justify-end">

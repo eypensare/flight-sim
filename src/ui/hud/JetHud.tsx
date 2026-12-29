@@ -81,7 +81,13 @@ const LEFT_ORBIT_PATH = sampleEllipseArcPath(CAGE_RX, CAGE_RY, -118, -48, false,
 const RIGHT_ORBIT_PATH = sampleEllipseArcPath(CAGE_RX, CAGE_RY, 48, 118, false, 24);
 const BANK_ARC_PATH = sampleEllipseArcPath(CAGE_RX, CAGE_RY, -60, 60, true, 32);
 
-export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.ReactElement {
+export function JetHud({
+  telemetry,
+  isTouchDevice = false,
+}: {
+  telemetry: TelemetryData;
+  isTouchDevice?: boolean;
+}): React.ReactElement {
   const ac = telemetry.aircraft;
   const siha = telemetry.siha;
 
@@ -155,8 +161,11 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
   const ccipY = ac?.ccipScreen?.y ?? 50;
   const ccipInRange = Boolean(ac?.ccipScreen?.inRange);
 
-  // Stage geometry (~50% center cone, exact boresight center at 50% / 50%)
-  const stageW = Math.min(viewport.w * 0.92, Math.max(500, viewport.w * 0.50));
+  // Stage geometry (~50% center cone on desktop, scaled cleanly on mobile/short landscape)
+  const isCompactViewport = isTouchDevice || viewport.h <= 500;
+  const stageW = isCompactViewport
+    ? Math.min(viewport.w * 0.74, viewport.h * 0.72 * (VIEW_W / VIEW_H))
+    : Math.min(viewport.w * 0.92, Math.max(500, viewport.w * 0.50));
   const stageH = stageW * (VIEW_H / VIEW_W);
   const centerYPct = 50;
 
@@ -318,9 +327,11 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
           aria-hidden="true"
         >
           <defs>
-            <filter id="jet-hud-contrast" x="-18%" y="-18%" width="136%" height="136%">
-              <feDropShadow dx="0" dy="0.85" stdDeviation="0.75" floodColor="#000000" floodOpacity="0.9" />
-            </filter>
+            {!isTouchDevice && (
+              <filter id="jet-hud-contrast" x="-18%" y="-18%" width="136%" height="136%">
+                <feDropShadow dx="0" dy="0.85" stdDeviation="0.75" floodColor="#000000" floodOpacity="0.9" />
+              </filter>
+            )}
             <clipPath id="jet-pitch-clip-fpv">
               <ellipse cx="0" cy="0" rx="142" ry="120" />
             </clipPath>
@@ -337,7 +348,7 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
             </clipPath>
           </defs>
 
-          <g filter="url(#jet-hud-contrast)" fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace">
+          <g filter={isTouchDevice ? undefined : 'url(#jet-hud-contrast)'} fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace">
             {/* Shared Elliptical Orbital Frame (Left & Right Outer Perimeter Arcs) */}
             <path d={LEFT_ORBIT_PATH} fill="none" stroke={HUD_GREEN} strokeWidth="1.05" strokeOpacity="0.30" />
             <path d={RIGHT_ORBIT_PATH} fill="none" stroke={HUD_GREEN} strokeWidth="1.05" strokeOpacity="0.30" />
@@ -909,11 +920,13 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
       {/* Bomb Fall Line connecting exact FPM screen coordinates to CCIP pipper (cockpit camera only) */}
       {isCockpit && ccipVisible && !isGun && (
         <svg className="fixed inset-0 w-full h-full pointer-events-none" aria-hidden="true">
-          <defs>
-            <filter id="jet-fall-line-shadow" x="-10%" y="-10%" width="120%" height="120%">
-              <feDropShadow dx="0" dy="0.8" stdDeviation="0.7" floodColor="#000000" floodOpacity="0.9" />
-            </filter>
-          </defs>
+          {!isTouchDevice && (
+            <defs>
+              <filter id="jet-fall-line-shadow" x="-10%" y="-10%" width="120%" height="120%">
+                <feDropShadow dx="0" dy="0.8" stdDeviation="0.7" floodColor="#000000" floodOpacity="0.9" />
+              </filter>
+            </defs>
+          )}
           <line
             x1={`${fpmScreenX}%`}
             y1={`${fpmScreenY}%`}
@@ -923,7 +936,7 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
             strokeOpacity="0.52"
             strokeWidth="1.15"
             strokeDasharray="5 4"
-            filter="url(#jet-fall-line-shadow)"
+            filter={isTouchDevice ? undefined : 'url(#jet-fall-line-shadow)'}
           />
         </svg>
       )}
@@ -935,16 +948,18 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
           style={{ left: `${ccipX}%`, top: `${ccipY}%` }}
         >
           <svg viewBox="-20 -20 40 40" className="w-10 h-10 overflow-visible" aria-hidden="true">
-            <defs>
-              <filter id="jet-ccip-shadow" x="-25%" y="-25%" width="150%" height="150%">
-                <feDropShadow dx="0" dy="0.8" stdDeviation="0.7" floodColor="#000000" floodOpacity="0.9" />
-              </filter>
-            </defs>
+            {!isTouchDevice && (
+              <defs>
+                <filter id="jet-ccip-shadow" x="-25%" y="-25%" width="150%" height="150%">
+                  <feDropShadow dx="0" dy="0.8" stdDeviation="0.7" floodColor="#000000" floodOpacity="0.9" />
+                </filter>
+              </defs>
+            )}
             <g
               stroke={ccipInRange ? HUD_AMBER : HUD_GREEN}
               strokeWidth="1.35"
               fill="none"
-              filter="url(#jet-ccip-shadow)"
+              filter={isTouchDevice ? undefined : 'url(#jet-ccip-shadow)'}
             >
               {isGun ? (
                 <>
@@ -978,17 +993,19 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
         >
           <div className="relative w-7 h-7">
             <svg viewBox="-14 -14 28 28" className="w-7 h-7 overflow-visible" aria-hidden="true">
-              <defs>
-                <filter id="jet-lock-shadow" x="-30%" y="-30%" width="160%" height="160%">
-                  <feDropShadow dx="0" dy="0.8" stdDeviation="0.7" floodColor="#000000" floodOpacity="0.9" />
-                </filter>
-              </defs>
+              {!isTouchDevice && (
+                <defs>
+                  <filter id="jet-lock-shadow" x="-30%" y="-30%" width="160%" height="160%">
+                    <feDropShadow dx="0" dy="0.8" stdDeviation="0.7" floodColor="#000000" floodOpacity="0.9" />
+                  </filter>
+                </defs>
+              )}
               <polygon
                 points="0,-11 11,0 0,11 -11,0"
                 fill="none"
                 stroke={ccipInRange ? HUD_AMBER : HUD_GREEN}
                 strokeWidth="1.35"
-                filter="url(#jet-lock-shadow)"
+                filter={isTouchDevice ? undefined : 'url(#jet-lock-shadow)'}
               />
             </svg>
             <span

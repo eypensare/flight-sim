@@ -590,6 +590,11 @@ export class FpvEngine {
           this.cycleGimbalZoom();
         }
       },
+      onCycleOpticalZoom: () => {
+        if (this.phase === 'playing' && !this.replay.isActive()) {
+          this.cycleOpticalZoom();
+        }
+      },
       onToggleFlir: () => {
         if (
           this.phase === 'playing' &&
@@ -1098,6 +1103,20 @@ export class FpvEngine {
     this.statusBannerTimer = 1.4;
     this.emitTelemetryNow();
     return this.gimbalZoom;
+  }
+
+  public cycleOpticalZoom(): void {
+    if (this.cameraMode === 'gimbal') {
+      this.cycleGimbalZoom();
+      return;
+    }
+    const nextLevel =
+      this.opticalZoomLevel < 0.25 ? 0.5 : this.opticalZoomLevel < 0.85 ? 1.0 : 0;
+    this.opticalZoomLevel = nextLevel;
+    const label = nextLevel === 0 ? '1X' : nextLevel < 0.85 ? '2X' : '4X';
+    this.statusBanner = `OPTİK ZOOM: ${label}`;
+    this.statusBannerTimer = 1.4;
+    this.emitTelemetryNow();
   }
 
   public toggleFlir(): boolean {
@@ -1882,6 +1901,10 @@ export class FpvEngine {
     this.droneModel?.setCustomYawDeg(this.settings.customDroneYawDeg ?? 0);
     this.applyVisualSettings();
     this.emitTelemetryNow();
+  }
+
+  public getInputManager(): InputManager {
+    return this.input;
   }
 
   public requestPointerLock(): void {

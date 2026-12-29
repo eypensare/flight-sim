@@ -31,6 +31,7 @@ export interface InputCallbacks {
   onToggleReplayPause?: () => void;
   onToggleGimbal?: () => void;
   onCycleGimbalZoom?: () => void;
+  onCycleOpticalZoom?: () => void;
   onToggleFlir?: () => void;
   onToggleLoiter?: () => void;
   onToggleLaser?: () => void;
@@ -87,6 +88,14 @@ export class InputManager {
   private lastGimbalDx = 0;
   private lastGimbalDy = 0;
 
+  // Touch control state (virtual dual sticks + fire button)
+  private touchYaw = 0;
+  private touchPitch = 0;
+  private touchRoll = 0;
+  private touchThrottleHeld = false;
+  private touchRightActive = false;
+  private touchFireHeld = false;
+
   private boundKeyDown: (e: KeyboardEvent) => void;
   private boundKeyUp: (e: KeyboardEvent) => void;
   private boundMouseMove: (e: MouseEvent) => void;
@@ -126,6 +135,7 @@ export class InputManager {
       this.freeLookHeld = false;
       this.pendingFreeLookX = 0;
       this.pendingFreeLookY = 0;
+      this.clearTouchDeflection();
     }
   }
 
@@ -136,6 +146,7 @@ export class InputManager {
       this.pendingMouseY = 0;
       this.mouseRoll = 0;
       this.mousePitch = 0;
+      this.clearTouchDeflection();
     }
   }
 
@@ -169,6 +180,8 @@ export class InputManager {
     this.lastGimbalDx = 0;
     this.lastGimbalDy = 0;
     this.gamepadThrottleActive = false;
+    this.clearTouchDeflection();
+    this.touchThrottleHeld = false;
     this.keyThrottle = throttleHoldMode ? this.holdInitialThrottle : this.hoverThrottle;
   }
 
@@ -193,6 +206,8 @@ export class InputManager {
     this.lastGimbalDx = 0;
     this.lastGimbalDy = 0;
     this.gamepadThrottleActive = false;
+    this.clearTouchDeflection();
+    this.touchThrottleHeld = false;
   }
 
   public attach(canvas: HTMLCanvasElement): void {
@@ -228,12 +243,128 @@ export class InputManager {
     this.freeLookHeld = false;
     this.pendingFreeLookX = 0;
     this.pendingFreeLookY = 0;
+    this.clearTouchDeflection();
+    this.touchThrottleHeld = false;
     this.keys.clear();
+  }
+
+  private clearTouchDeflection(): void {
+    this.touchYaw = 0;
+    this.touchPitch = 0;
+    this.touchRoll = 0;
+    this.touchRightActive = false;
+    this.touchFireHeld = false;
+  }
+
+  public notifyUserGesture(): void {
+    this.callbacks.onUserGesture?.();
+  }
+
+  public getTargetThrottle(): number {
+    return this.keyThrottle;
+  }
+
+  public getHoverThrottleValue(): number {
+    return this.hoverThrottle;
+  }
+
+  public isThrottleHoldActive(): boolean {
+    return this.throttleHoldMode;
+  }
+
+  public setTouchLeftStick(throttle: number, yaw: number, active: boolean): void {
+    this.keyThrottle = clamp(throttle, 0, 1);
+    this.touchThrottleHeld = true;
+    this.gamepadThrottleActive = false;
+    const dz = clamp(this.settings.gamepadDeadzone ?? 0.08, 0.02, 0.25);
+    this.touchYaw = active ? applyDeadzone(clamp(yaw, -1, 1), dz) : 0;
+  }
+
+  public releaseTouchLeftStick(): void {
+    this.touchYaw = 0;
+  }
+
+  public setTouchRightStick(pitchUp: number, rollRight: number, active: boolean): void {
+    this.touchRightActive = active;
+    const dz = clamp(this.settings.gamepadDeadzone ?? 0.08, 0.02, 0.25);
+    this.touchPitch = active ? applyDeadzone(clamp(pitchUp, -1, 1), dz) : 0;
+    this.touchRoll = active ? applyDeadzone(clamp(rollRight, -1, 1), dz) : 0;
+  }
+
+  public releaseTouchRightStick(): void {
+    this.touchRightActive = false;
+    this.touchPitch = 0;
+    this.touchRoll = 0;
+  }
+
+  public setTouchFire(held: boolean): void {
+    if (held) {
+      this.callbacks.onUserGesture?.();
+      const wasHeld = this.touchFireHeld;
+      this.touchFireHeld = true;
+      if (
+        !wasHeld &&
+        this.isPlaying &&
+        !this.isReplayActive &&
+        (this.platformCategory === 'siha' || this.platformCategory === 'jet')
+      ) {
+        this.callbacks.onDropBomb?.();
+      }
+    } else {
+      this.touchFireHeld = false;
+    }
+  }
+
+  public triggerCameraCycle(): void {
+    this.callbacks.onUserGesture?.();
+    if (this.isPlaying) {
+      this.callbacks.onCycleCamera?.();
+    }
+  }
+
+  public triggerZoomCycle(): void {
+    this.callbacks.onUserGesture?.();
+    if (!this.isPlaying) return;
+    if (this.callbacks.onCycleOpticalZoom) {
+      this.callbacks.onCycleOpticalZoom();
+    } else {
+      this.callbacks.onCycleGimbalZoom?.();
+    }
+  }
+
+  public triggerGimbalToggle(): void {
+    this.callbacks.onUserGesture?.();
+    if (this.isPlaying && !this.isReplayActive && this.platformCategory === 'siha') {
+      this.callbacks.onToggleGimbal?.();
+    }
+  }
+
+  public triggerWeaponCycle(): void {
+    this.callbacks.onUserGesture?.();
+    if (
+      this.isPlaying &&
+      !this.isReplayActive &&
+      (this.platformCategory === 'siha' || this.platformCategory === 'jet')
+    ) {
+      this.callbacks.onCycleWeapon?.();
+    }
+  }
+
+  public triggerPause(): void {
+    this.callbacks.onUserGesture?.();
+    this.callbacks.onPause?.();
   }
 
   public requestPointerLock(): void {
     if (!this.canvas) return;
     this.callbacks.onUserGesture?.();
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches
+    ) {
+      return;
+    }
     if (document.pointerLockElement !== this.canvas && typeof this.canvas.requestPointerLock === 'function') {
       try {
         const result = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
@@ -502,6 +633,7 @@ export class InputManager {
     this.freeLookHeld = false;
     this.pendingFreeLookX = 0;
     this.pendingFreeLookY = 0;
+    this.clearTouchDeflection();
   }
 
   private pollGamepad(): {
@@ -585,12 +717,14 @@ export class InputManager {
     if (wDown && !sDown) {
       const rate = this.throttleHoldMode ? 1.25 : 3.6;
       this.keyThrottle = clamp(this.keyThrottle + rate * safeDt, 0, 1);
+      this.touchThrottleHeld = false;
       this.gamepadThrottleActive = false;
     } else if (sDown && !wDown) {
       const rate = this.throttleHoldMode ? 1.25 : 3.4;
       this.keyThrottle = clamp(this.keyThrottle - rate * safeDt, 0, 1);
+      this.touchThrottleHeld = false;
       this.gamepadThrottleActive = false;
-    } else if (!this.throttleHoldMode) {
+    } else if (!this.throttleHoldMode && !this.touchThrottleHeld) {
       const returnAlpha = 1 - Math.exp(-3.2 * safeDt);
       this.keyThrottle += (this.hoverThrottle - this.keyThrottle) * returnAlpha;
     }
@@ -598,6 +732,7 @@ export class InputManager {
     const keyYaw = (dDown ? 1 : 0) - (aDown ? 1 : 0);
     const keyPitch = (upDown ? 1 : 0) - (downDown ? 1 : 0);
     const keyRoll = (rightDown ? 1 : 0) - (leftDown ? 1 : 0);
+    const touchPitchVal = this.touchPitch * (this.settings.invertY ? -1 : 1);
 
     // 2. Mouse input (Pointer Lock)
     const sens = clamp(this.settings.mouseSensitivity, 0.2, 2.5);
@@ -629,21 +764,28 @@ export class InputManager {
       this.pendingMouseY = 0;
       this.mouseRoll = 0;
       this.mousePitch = 0;
+      if (this.isPlaying && this.touchRightActive) {
+        const gimbalSpeed = 450 * sens;
+        this.lastGimbalDx = this.touchRoll * gimbalSpeed * safeDt;
+        this.lastGimbalDy = -touchPitchVal * gimbalSpeed * safeDt;
+      }
     }
 
     // 3. Gamepad input
     const gp = this.pollGamepad();
 
     const throttle = gp.connected && gp.throttleMoved ? gp.throttle : this.keyThrottle;
-    const yaw = clamp(keyYaw + gp.yaw, -1, 1);
-    const pitch = clamp(keyPitch + this.mousePitch + gp.pitch, -1, 1);
-    const roll = clamp(keyRoll + this.mouseRoll + gp.roll, -1, 1);
+    const yaw = clamp(keyYaw + gp.yaw + this.touchYaw, -1, 1);
+    const pitch = clamp(keyPitch + this.mousePitch + gp.pitch + touchPitchVal, -1, 1);
+    const roll = clamp(keyRoll + this.mouseRoll + gp.roll + this.touchRoll, -1, 1);
 
     const fireHeld =
       this.isPlaying &&
       !this.isReplayActive &&
       (this.platformCategory === 'siha' || this.platformCategory === 'jet') &&
-      ((this.pointerLocked && this.mouseFireHeld) || this.keys.has('Space'));
+      ((this.pointerLocked && this.mouseFireHeld) ||
+        this.touchFireHeld ||
+        this.keys.has('Space'));
 
     return {
       throttle,

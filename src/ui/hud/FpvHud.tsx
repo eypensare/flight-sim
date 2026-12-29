@@ -5,14 +5,17 @@ interface FpvHudProps {
   telemetry: TelemetryData;
   isFpv: boolean;
   isReplay: boolean;
+  isTouchDevice?: boolean;
 }
 
 export function FpvAnalogOverlay({
   telemetry,
   isFpv,
+  isTouchDevice = false,
 }: {
   telemetry: TelemetryData;
   isFpv: boolean;
+  isTouchDevice?: boolean;
 }): React.ReactElement | null {
   const health = Math.min(100, Math.max(0, Math.round(telemetry.healthPct)));
   const isMotorCut = !telemetry.motorsArmed || health <= 0;
@@ -61,7 +64,7 @@ export function FpvAnalogOverlay({
             'repeating-linear-gradient(0deg, rgba(0,0,0,0.65) 0px, rgba(0,0,0,0.65) 1px, transparent 1px, transparent 3px)',
         }}
       />
-      {combinedStatic > 0.03 && (
+      {!isTouchDevice && combinedStatic > 0.03 && (
         <svg
           className="pointer-events-none absolute inset-0 w-full h-full mix-blend-screen"
           style={{ opacity: Math.min(0.72, combinedStatic * 0.68) }}
@@ -79,6 +82,12 @@ export function FpvAnalogOverlay({
           </filter>
           <rect width="100%" height="100%" filter="url(#fpv-analog-noise)" />
         </svg>
+      )}
+      {isTouchDevice && combinedStatic > 0.05 && (
+        <div
+          className="pointer-events-none absolute inset-0 bg-zinc-200"
+          style={{ opacity: Math.min(0.28, combinedStatic * 0.25) }}
+        />
       )}
       {glitchBands.map((band, idx) => (
         <div
@@ -104,7 +113,12 @@ export function FpvAnalogOverlay({
   );
 }
 
-export function FpvHud({ telemetry, isFpv, isReplay }: FpvHudProps): React.ReactElement {
+export function FpvHud({
+  telemetry,
+  isFpv,
+  isReplay,
+  isTouchDevice = false,
+}: FpvHudProps): React.ReactElement {
   const speed = Math.max(0, Math.round(telemetry.speedKmh));
   const altitude = Math.max(0, telemetry.altitudeM);
   const throttle = Math.min(100, Math.max(0, Math.round(telemetry.throttlePct)));
@@ -118,10 +132,16 @@ export function FpvHud({ telemetry, isFpv, isReplay }: FpvHudProps): React.React
   return (
     <div className="relative flex-1 flex items-center justify-between my-2">
       {/* LEFT: Throttle Bar + Speed */}
-      <div className="flex items-center gap-3.5 px-3 py-2.5 rounded-xl bg-zinc-950/70 border border-white/20 backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.55)]">
+      <div
+        className={`flex items-center border border-white/20 rounded-xl shadow-[0_4px_16px_rgba(0,0,0,0.55)] ${
+          isTouchDevice
+            ? 'gap-2.5 px-2.5 py-1.5 bg-zinc-950/60 scale-90 origin-left'
+            : 'gap-3.5 px-3 py-2.5 bg-zinc-950/70 backdrop-blur-md'
+        }`}
+      >
         <div className="flex flex-col items-center gap-1">
           <span className="text-[10px] tracking-widest text-zinc-200 font-semibold">THR</span>
-          <div className="relative w-2.5 h-28 sm:h-36 border border-white/75 bg-black/45">
+          <div className={`relative w-2.5 border border-white/75 bg-black/45 ${isTouchDevice ? 'h-20' : 'h-28 sm:h-36'}`}>
             <div
               className="absolute bottom-0 left-0 right-0 bg-slate-100 transition-[height] duration-75"
               style={{ height: `${throttle}%` }}
@@ -143,17 +163,23 @@ export function FpvHud({ telemetry, isFpv, isReplay }: FpvHudProps): React.React
 
       {/* CENTER: Artificial Horizon (1st-person FPV only) */}
       {isFpv && (
-        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-56 h-56 sm:w-72 sm:h-72 flex items-center justify-center">
+        <div
+          className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center ${
+            isTouchDevice ? 'w-44 h-44' : 'w-56 h-56 sm:w-72 sm:h-72'
+          }`}
+        >
           <svg viewBox="-140 -140 280 280" className="w-full h-full overflow-visible" aria-hidden="true">
             <defs>
               <clipPath id="ahi-clip">
                 <rect x="-110" y="-95" width="220" height="190" />
               </clipPath>
-              <filter id="osd-shadow" x="-20%" y="-20%" width="140%" height="140%">
-                <feDropShadow dx="0" dy="1" stdDeviation="1" floodColor="#000000" floodOpacity="0.95" />
-              </filter>
+              {!isTouchDevice && (
+                <filter id="osd-shadow" x="-20%" y="-20%" width="140%" height="140%">
+                  <feDropShadow dx="0" dy="1" stdDeviation="1" floodColor="#000000" floodOpacity="0.95" />
+                </filter>
+              )}
             </defs>
-            <g clipPath="url(#ahi-clip)" filter="url(#osd-shadow)">
+            <g clipPath="url(#ahi-clip)" filter={isTouchDevice ? undefined : 'url(#osd-shadow)'}>
               <g transform={`rotate(${rollAngle}) translate(0, ${pitchOffsetPx})`}>
                 <line x1="-92" y1="0" x2="-26" y2="0" stroke="#f1f5f9" strokeWidth="1.6" strokeOpacity="0.92" />
                 <line x1="26" y1="0" x2="92" y2="0" stroke="#f1f5f9" strokeWidth="1.6" strokeOpacity="0.92" />
@@ -181,7 +207,7 @@ export function FpvHud({ telemetry, isFpv, isReplay }: FpvHudProps): React.React
                 })}
               </g>
             </g>
-            <g filter="url(#osd-shadow)" stroke="#f1f5f9" strokeWidth="2" fill="none">
+            <g filter={isTouchDevice ? undefined : 'url(#osd-shadow)'} stroke="#f1f5f9" strokeWidth="2" fill="none">
               <line x1="-22" y1="0" x2="-9" y2="0" />
               <polyline points="-6,-2 0,5 6,-2" />
               <line x1="9" y1="0" x2="22" y2="0" />
@@ -193,7 +219,11 @@ export function FpvHud({ telemetry, isFpv, isReplay }: FpvHudProps): React.React
 
       {isMotorCut && !isReplay && (
         <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 flex justify-center">
-          <div className="px-4 py-2 rounded-md border border-white/40 bg-black/80 backdrop-blur-md text-center animate-pulse">
+          <div
+            className={`px-4 py-2 rounded-md border border-white/40 bg-black/80 text-center animate-pulse ${
+              isTouchDevice ? '' : 'backdrop-blur-md'
+            }`}
+          >
             <div className="text-sm sm:text-base font-bold tracking-[0.22em] whitespace-nowrap">
               NO SIGNAL // MOTOR CUT
             </div>
@@ -202,7 +232,13 @@ export function FpvHud({ telemetry, isFpv, isReplay }: FpvHudProps): React.React
       )}
 
       {/* RIGHT: Altitude & Heading */}
-      <div className="flex flex-col items-end gap-3 px-3 py-2.5 rounded-xl bg-zinc-950/70 border border-white/20 backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.55)]">
+      <div
+        className={`flex flex-col items-end border border-white/20 rounded-xl shadow-[0_4px_16px_rgba(0,0,0,0.55)] ${
+          isTouchDevice
+            ? 'gap-2 px-2.5 py-1.5 bg-zinc-950/60 scale-90 origin-right'
+            : 'gap-3 px-3 py-2.5 bg-zinc-950/70 backdrop-blur-md'
+        }`}
+      >
         <div className="flex flex-col items-end">
           <span className="text-[10px] tracking-[0.2em] text-zinc-200 font-semibold">ALT</span>
           <div className="flex items-baseline gap-1">
