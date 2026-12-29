@@ -11,6 +11,7 @@ import { BaseHud } from './hud/BaseHud';
 import { FpvAnalogOverlay, FpvHud } from './hud/FpvHud';
 import { SihaGimbalOverlay, SihaHud } from './hud/SihaHud';
 import { JetHud } from './hud/JetHud';
+import type { ShortcutDockGroup } from './hud/ShortcutDock';
 
 interface FpvOsdProps {
   telemetry: TelemetryData;
@@ -57,8 +58,10 @@ export function FpvOsd({
   const ac = telemetry.aircraft;
   const weapons = ac?.weapons ?? [];
 
+  const hudHidden = Boolean(telemetry.hudHidden);
+
   useEffect(() => {
-    if (phase !== 'playing' || isReplay) {
+    if ((phase !== 'playing' && phase !== 'paused') || isReplay || hudHidden) {
       setShowShortcuts(false);
       return;
     }
@@ -77,13 +80,25 @@ export function FpvOsd({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, isReplay]);
+  }, [phase, isReplay, hudHidden]);
 
   const handleOsdClick = () => {
     if (canLockPointer) {
       onRequestPointerLock();
     }
   };
+
+  // Cinematic / Photo Mode: hide 100% of 2D HUD elements during live flight
+  if (hudHidden && phase === 'playing') {
+    return (
+      <div
+        onClick={handleOsdClick}
+        className={`absolute inset-0 z-10 overflow-hidden select-none ${
+          canLockPointer ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
+        }`}
+      />
+    );
+  }
 
   const modeTag = isJetMode
     ? AIRCRAFT_CATALOG[aircraftId]?.shortName ?? 'JET'
@@ -109,15 +124,6 @@ export function FpvOsd({
               : 'border-white/25 bg-zinc-950/78 text-white'
           }`}
         >
-          <span
-            className="inline-flex items-center justify-center w-4 h-4 text-emerald-300 font-bold leading-none"
-            style={{
-              transform: `rotate(${Math.max(-180, Math.min(180, siha.bearingDeg))}deg)`,
-              transition: 'transform 80ms linear',
-            }}
-          >
-            ▲
-          </span>
           <span className="text-[11px] tracking-[0.16em] opacity-80">DIST</span>
           <span className="text-xs sm:text-sm font-bold tabular-nums">{siha.distanceM}m</span>
           <span className="text-[10px] font-bold border-l border-white/20 pl-2 tabular-nums">
@@ -232,40 +238,79 @@ export function FpvOsd({
       </div>
     );
 
-  const shortcuts: Array<[string, string]> = isSihaMode
-    ? [
-        ['W / S', 'Gaz'],
-        ['Mouse / Oklar', 'Uçuş / Gimbal Bakış'],
-        ['L', 'CRUISE / LOITER Yörünge'],
-        ['G / Sağ Tık', 'Alt Gimbal Kamera'],
-        ['V / Tekerlek', 'Gimbal Zoom (1x/4x/8x)'],
-        ['T', 'EO / FLIR Termal Filtre'],
-        ['Y', 'Lazer İşaretleme Aç/Kapa'],
-        ['Q / 1-2', 'Silah Seçimi (GBU-12 / Hellfire)'],
-        ['Sol Tık / Space', 'Mühimmat Ateşle'],
-        ['C', 'Kamera Modu'],
-        ['P / R / Esc', 'Replay / Yeniden / Duraklat'],
-      ]
-    : isJetMode
-      ? [
-          ['W / S', 'Gaz / Afterburner (%80+)'],
-          ['A / D', 'Yaw (Dümen)'],
-          ['Mouse / Oklar', 'Pitch / Roll'],
-          ['Q / 1-3', 'Silah Seçimi (Top / Bomba / Füze)'],
-          ['Sol Tık / Space', 'Ateş Et / Bomba Bırak'],
-          ['C', 'Kamera (3. Şahıs / Kokpit / LOS)'],
-          ['P / R / Esc', 'Replay / Yeniden / Duraklat'],
-        ]
-      : [
-          ['W / S', 'Gaz'],
-          ['A / D', 'Yaw'],
-          ['Mouse / Oklar', 'Pitch / Roll'],
-          ['C', 'Kamera Modu'],
-          ['Z / X', 'Kamera Eğimi (Tilt)'],
-          ['M', 'Uçuş Modu (ACRO / ANGLE)'],
-          ['L / F', 'Atmosfer / Far'],
-          ['P / T / R / Esc', 'Replay / Spawn / Yeniden / Duraklat'],
-        ];
+  const shortcutGroups: ShortcutDockGroup[] = [
+    {
+      title: 'UÇUŞ',
+      accentClass: 'text-emerald-300',
+      items: [
+        { label: 'Pitch / Roll', keys: ['Fare', 'Oklar'] },
+        { label: isJetMode ? 'Gaz / AB (%80+)' : 'Gaz', keys: ['W', 'S'] },
+        { label: 'Yaw', keys: ['A', 'D'] },
+        ...(isSihaMode
+          ? [{ label: 'Cruise / Loiter', keys: ['L'] }]
+          : !isJetMode
+            ? [{ label: 'ACRO / ANGLE', keys: ['M'] }]
+            : []),
+        { label: 'Yeniden Başlat', keys: ['R'] },
+        { label: 'Duraklat', keys: ['Esc'] },
+      ],
+    },
+    {
+      title: 'KAMERA',
+      accentClass: 'text-sky-300',
+      items: [
+        { label: 'Kamera Değiştir', keys: ['C', 'V'] },
+        { label: 'Serbest Bakış', keys: ['Sağ Tık + Fare'] },
+        { label: 'Optik Zoom', keys: ['Scroll'] },
+        ...(isSihaMode
+          ? [
+              { label: 'Alt Gimbal', keys: ['G'] },
+              { label: 'EO / FLIR Termal', keys: ['T'] },
+              { label: 'Gimbal Zoom', keys: ['Z'] },
+            ]
+          : !isJetMode
+            ? [{ label: 'Kamera Eğimi', keys: ['Z', 'X'] }]
+            : []),
+      ],
+    },
+    {
+      title: 'SİLAH',
+      accentClass: 'text-amber-300',
+      items: isJetMode
+        ? [
+            { label: 'Ateş Et', keys: ['Sol Tık', 'Space'] },
+            { label: 'Silah Seç', keys: ['Q', '1-3'] },
+            { label: 'Bomba Bırak', keys: ['B'] },
+          ]
+        : isSihaMode
+          ? [
+              { label: 'Mühimmat Ateşle', keys: ['Sol Tık', 'Space'] },
+              { label: 'Silah Seç', keys: ['Q', '1-2'] },
+              { label: 'Lazer İşaretleme', keys: ['X'] },
+            ]
+          : isKamikaze
+            ? [
+                { label: 'Harp Başlığı', keys: ['Çarpma'] },
+                { label: 'Far', keys: ['F'] },
+                { label: 'Spawn Kaydet', keys: ['T'] },
+              ]
+            : [
+                { label: 'Durum', keys: ['Keşif'] },
+                { label: 'Far', keys: ['F'] },
+                { label: 'Spawn Kaydet', keys: ['T'] },
+              ],
+    },
+    {
+      title: 'ARAYÜZ',
+      accentClass: 'text-zinc-300',
+      items: [
+        { label: 'HUD Gizle', keys: ['F1', 'Y'] },
+        { label: 'Kısayollar', keys: ['H'] },
+        { label: 'Anlık Tekrar', keys: ['P'] },
+        ...(!isSihaMode ? [{ label: 'Atmosfer', keys: ['L'] }] : []),
+      ],
+    },
+  ];
 
   return (
     <div
@@ -300,7 +345,7 @@ export function FpvOsd({
         onCancelReplayExport={onCancelReplayExport}
         showShortcuts={showShortcuts}
         onToggleShortcuts={() => setShowShortcuts((prev) => !prev)}
-        shortcuts={shortcuts}
+        shortcutGroups={shortcutGroups}
       >
         {isSihaMode ? (
           <SihaHud telemetry={telemetry} />
