@@ -1,0 +1,315 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AIRCRAFT_CATALOG,
+  type CameraMode,
+  type GamePhase,
+  type ReplayExportFormat,
+  type ReplayExportQuality,
+  type TelemetryData,
+} from '../engine/types';
+import { BaseHud } from './hud/BaseHud';
+import { FpvAnalogOverlay, FpvHud } from './hud/FpvHud';
+import { SihaGimbalOverlay, SihaHud } from './hud/SihaHud';
+import { JetHud } from './hud/JetHud';
+
+interface FpvOsdProps {
+  telemetry: TelemetryData;
+  phase: GamePhase;
+  onRequestPointerLock: () => void;
+  onToggleReplayPause: () => void;
+  onExitReplay: () => void;
+  onSeekReplay: (progress01: number) => void;
+  onCycleCamera: () => void;
+  onStartReplayExport: (
+    quality: ReplayExportQuality,
+    format: ReplayExportFormat
+  ) => void;
+  onCancelReplayExport: () => void;
+}
+
+export function FpvOsd({
+  telemetry,
+  phase,
+  onRequestPointerLock,
+  onToggleReplayPause,
+  onExitReplay,
+  onSeekReplay,
+  onCycleCamera,
+  onStartReplayExport,
+  onCancelReplayExport,
+}: FpvOsdProps): React.ReactElement {
+  const [exportQuality, setExportQuality] = useState<ReplayExportQuality>('1080p60');
+  const [exportFormat, setExportFormat] = useState<ReplayExportFormat>('mp4');
+  const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
+
+  const cameraMode: CameraMode = telemetry.cameraMode ?? 'fpv';
+  const isFpvCam = cameraMode === 'fpv';
+  const isGoPro = cameraMode === 'gopro';
+  const isGimbal = cameraMode === 'gimbal';
+  const isReplay = Boolean(telemetry.replay?.active);
+  const canLockPointer = phase === 'playing' && !isReplay && !telemetry.pointerLocked;
+
+  const aircraftId = telemetry.aircraftId ?? 'drone';
+  const isJetMode = telemetry.mode === 'jet' || aircraftId === 'f16c' || aircraftId === 'f22a' || aircraftId === 'a10c';
+  const isSihaMode = telemetry.mode === 'siha' || aircraftId === 'mq9_reaper';
+  const isKamikaze = Boolean(telemetry.kamikaze?.active);
+  const siha = telemetry.siha;
+  const ac = telemetry.aircraft;
+  const weapons = ac?.weapons ?? [];
+
+  useEffect(() => {
+    if (phase !== 'playing' || isReplay) {
+      setShowShortcuts(false);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (e.code === 'KeyH' && !e.repeat) {
+        e.preventDefault();
+        setShowShortcuts((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [phase, isReplay]);
+
+  const handleOsdClick = () => {
+    if (canLockPointer) {
+      onRequestPointerLock();
+    }
+  };
+
+  const modeTag = isJetMode
+    ? AIRCRAFT_CATALOG[aircraftId]?.shortName ?? 'JET'
+    : isSihaMode
+      ? 'MQ-9 SİHA'
+      : telemetry.mode === 'kamikaze'
+        ? 'SB-600'
+        : `${telemetry.flightMode}`;
+
+  const accentTagClass = isSihaMode
+    ? 'border-emerald-400/50 bg-emerald-950/60 text-emerald-200'
+    : isJetMode
+      ? 'border-white/50 bg-black/55 text-white'
+      : 'border-white/60 bg-black/45 text-white';
+
+  const topCenterExtra = (
+    <>
+      {isSihaMode && !isJetMode && siha && !isReplay && (
+        <div
+          className={`inline-flex items-center gap-2.5 px-3 py-1 rounded-md border backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.55)] ${
+            isGimbal
+              ? 'border-emerald-400/50 bg-emerald-950/75 text-emerald-100'
+              : 'border-white/25 bg-zinc-950/78 text-white'
+          }`}
+        >
+          <span
+            className="inline-flex items-center justify-center w-4 h-4 text-emerald-300 font-bold leading-none"
+            style={{
+              transform: `rotate(${Math.max(-180, Math.min(180, siha.bearingDeg))}deg)`,
+              transition: 'transform 80ms linear',
+            }}
+          >
+            ▲
+          </span>
+          <span className="text-[11px] tracking-[0.16em] opacity-80">DIST</span>
+          <span className="text-xs sm:text-sm font-bold tabular-nums">{siha.distanceM}m</span>
+          <span className="text-[10px] font-bold border-l border-white/20 pl-2 tabular-nums">
+            İMHA {siha.destroyedCount}
+          </span>
+          <span className="text-[10px] opacity-85 border-l border-white/20 pl-2 tabular-nums">
+            HEDEF {siha.targetsRemaining}
+          </span>
+        </div>
+      )}
+
+      {isKamikaze && telemetry.kamikaze && !isReplay && (
+        <div className="inline-flex items-center gap-2.5 px-3 py-1 rounded-md border border-white/20 bg-zinc-950/78 backdrop-blur-md shadow-[0_2px_10px_rgba(0,0,0,0.55)]">
+          <span
+            className="inline-flex items-center justify-center w-4 h-4 text-orange-400 font-bold leading-none"
+            style={{
+              transform: `rotate(${Math.max(-180, Math.min(180, telemetry.kamikaze.bearingDeg))}deg)`,
+              transition: 'transform 80ms linear',
+            }}
+          >
+            ▲
+          </span>
+          <span className="text-[11px] tracking-[0.14em] text-zinc-300">DIST</span>
+          <span className="text-xs sm:text-sm font-bold tabular-nums text-white">
+            {telemetry.kamikaze.distanceM}m
+          </span>
+          {telemetry.kamikaze.targetCount > 0 && (
+            <span className="text-[10px] text-emerald-200 font-semibold border-l border-white/15 pl-2 tabular-nums">
+              HEDEF: {telemetry.kamikaze.destroyedCount}/{telemetry.kamikaze.targetCount}
+            </span>
+          )}
+          {telemetry.kamikaze.dronesTotal > 0 && (
+            <span
+              className={`text-[10px] font-bold border-l border-white/15 pl-2 tabular-nums ${
+                telemetry.kamikaze.dronesRemaining <= 1
+                  ? 'text-red-400'
+                  : 'text-amber-200'
+              }`}
+            >
+              DRONE: {telemetry.kamikaze.dronesRemaining}/{telemetry.kamikaze.dronesTotal}
+            </span>
+          )}
+          {telemetry.kamikaze.respawning && (
+            <span className="text-[10px] font-bold text-orange-300 border-l border-white/15 pl-2 tracking-[0.14em] animate-pulse">
+              YENİ DRONE...
+            </span>
+          )}
+        </div>
+      )}
+    </>
+  );
+
+  const weaponBar = isJetMode
+    ? null
+    : isSihaMode && weapons.length > 0 ? (
+      <div className="flex flex-wrap items-center gap-2">
+        {weapons.map((w, idx) => {
+          const active = w.id === ac?.activeWeapon;
+          const pct = w.maxAmmo > 0 ? Math.max(0, Math.min(100, (w.ammo / w.maxAmmo) * 100)) : 0;
+          return (
+            <div
+              key={w.id}
+              className={`min-w-[126px] px-2.5 py-1.5 rounded-lg border text-[11px] tabular-nums backdrop-blur-md transition-colors ${
+                active
+                  ? 'border-emerald-300/80 bg-zinc-950/82 text-white font-bold'
+                  : 'border-white/12 bg-zinc-950/60 text-zinc-300 font-medium'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate">
+                  <span className={`mr-1 ${active ? 'text-emerald-300' : 'text-zinc-500'}`}>
+                    {idx + 1}
+                  </span>
+                  {w.label}
+                </span>
+                <span className={active ? 'text-white' : 'text-zinc-400'}>
+                  {w.ammo}/{w.maxAmmo}
+                </span>
+              </div>
+              <div className="mt-1 h-0.5 w-full rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className={`h-full transition-[width] duration-75 ${
+                    w.ammo === 0
+                      ? 'bg-red-500/70'
+                      : active
+                        ? 'bg-emerald-300'
+                        : 'bg-zinc-400/60'
+                  }`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    ) : (
+      <div className="flex items-center gap-4 px-3 py-1.5 rounded-xl bg-zinc-950/75 border border-white/20 backdrop-blur-md shadow-[0_2px_12px_rgba(0,0,0,0.65)] text-zinc-100">
+        <div
+          className={`flex items-center gap-1.5 font-bold ${
+            (telemetry.mode === 'fly' && telemetry.healthPct <= 30) || !telemetry.motorsArmed
+              ? 'animate-pulse'
+              : ''
+          }`}
+        >
+          <span className="text-zinc-300">HP</span>
+          <span className="tabular-nums">{Math.max(0, Math.round(telemetry.healthPct))}%</span>
+        </div>
+        <div className="flex items-center gap-1.5 font-bold">
+          <span className="text-zinc-300">RSSI</span>
+          <span className="tabular-nums">{Math.min(99, Math.max(0, Math.round(telemetry.signalPct)))}%</span>
+        </div>
+      </div>
+    );
+
+  const shortcuts: Array<[string, string]> = isSihaMode
+    ? [
+        ['W / S', 'Gaz'],
+        ['Mouse / Oklar', 'Uçuş / Gimbal Bakış'],
+        ['L', 'CRUISE / LOITER Yörünge'],
+        ['G / Sağ Tık', 'Alt Gimbal Kamera'],
+        ['V / Tekerlek', 'Gimbal Zoom (1x/4x/8x)'],
+        ['T', 'EO / FLIR Termal Filtre'],
+        ['Y', 'Lazer İşaretleme Aç/Kapa'],
+        ['Q / 1-2', 'Silah Seçimi (GBU-12 / Hellfire)'],
+        ['Sol Tık / Space', 'Mühimmat Ateşle'],
+        ['C', 'Kamera Modu'],
+        ['P / R / Esc', 'Replay / Yeniden / Duraklat'],
+      ]
+    : isJetMode
+      ? [
+          ['W / S', 'Gaz / Afterburner (%80+)'],
+          ['A / D', 'Yaw (Dümen)'],
+          ['Mouse / Oklar', 'Pitch / Roll'],
+          ['Q / 1-3', 'Silah Seçimi (Top / Bomba / Füze)'],
+          ['Sol Tık / Space', 'Ateş Et / Bomba Bırak'],
+          ['C', 'Kamera (3. Şahıs / Kokpit / LOS)'],
+          ['P / R / Esc', 'Replay / Yeniden / Duraklat'],
+        ]
+      : [
+          ['W / S', 'Gaz'],
+          ['A / D', 'Yaw'],
+          ['Mouse / Oklar', 'Pitch / Roll'],
+          ['C', 'Kamera Modu'],
+          ['Z / X', 'Kamera Eğimi (Tilt)'],
+          ['M', 'Uçuş Modu (ACRO / ANGLE)'],
+          ['L / F', 'Atmosfer / Far'],
+          ['P / T / R / Esc', 'Replay / Spawn / Yeniden / Duraklat'],
+        ];
+
+  return (
+    <div
+      onClick={handleOsdClick}
+      className={`absolute inset-0 z-10 overflow-hidden font-mono select-none ${
+        canLockPointer ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
+      }`}
+    >
+      {!isJetMode && !isSihaMode && <FpvAnalogOverlay telemetry={telemetry} isFpv={isFpvCam} />}
+      {isSihaMode && <SihaGimbalOverlay isGimbal={isGimbal} />}
+
+      <BaseHud
+        telemetry={telemetry}
+        canLockPointer={canLockPointer}
+        isReplay={isReplay}
+        isGoPro={isGoPro}
+        hideTopRightCompass={isJetMode}
+        minimalCorners={isJetMode}
+        modeTag={modeTag}
+        accentTagClass={accentTagClass}
+        topCenterExtra={topCenterExtra}
+        bottomLeft={weaponBar}
+        exportQuality={exportQuality}
+        exportFormat={exportFormat}
+        onChangeExportQuality={setExportQuality}
+        onChangeExportFormat={setExportFormat}
+        onToggleReplayPause={onToggleReplayPause}
+        onExitReplay={onExitReplay}
+        onSeekReplay={onSeekReplay}
+        onCycleCamera={onCycleCamera}
+        onStartReplayExport={onStartReplayExport}
+        onCancelReplayExport={onCancelReplayExport}
+        showShortcuts={showShortcuts}
+        onToggleShortcuts={() => setShowShortcuts((prev) => !prev)}
+        shortcuts={shortcuts}
+      >
+        {isSihaMode ? (
+          <SihaHud telemetry={telemetry} />
+        ) : isJetMode ? (
+          <JetHud telemetry={telemetry} />
+        ) : (
+          <FpvHud telemetry={telemetry} isFpv={isFpvCam} isReplay={isReplay} />
+        )}
+      </BaseHud>
+    </div>
+  );
+}
