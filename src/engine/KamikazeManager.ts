@@ -208,6 +208,7 @@ export class KamikazeManager {
   private tmpToTarget = new THREE.Vector3();
   private tmpLocalTarget = new THREE.Vector3();
   private tmpInvQuat = new THREE.Quaternion();
+  private tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   constructor(scene: THREE.Scene, physics?: PhysicsWorld) {
     this.scene = scene;
@@ -1888,6 +1889,30 @@ export class KamikazeManager {
 
     const base = this.getTelemetry(dronePos, droneQuat);
     const activeTargets = this.targets.filter((t) => !t.destroyed).length;
+
+    let compassBearingDeg = base.bearingDeg;
+    let nearest: KamikazeTarget | null = null;
+    let nearestDistSq = Infinity;
+    for (const t of this.targets) {
+      if (t.destroyed) continue;
+      const dx = t.position.x - dronePos.x;
+      const dy = t.position.y + t.centerOffsetY - dronePos.y;
+      const dz = t.position.z - dronePos.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < nearestDistSq) {
+        nearestDistSq = dSq;
+        nearest = t;
+      }
+    }
+    if (nearest) {
+      this.tmpEuler.setFromQuaternion(droneQuat, 'YXZ');
+      const acHeadingDeg = ((-THREE.MathUtils.radToDeg(this.tmpEuler.y)) % 360 + 360) % 360;
+      const dx = nearest.position.x - dronePos.x;
+      const dz = nearest.position.z - dronePos.z;
+      const tgtHeadingDeg = ((THREE.MathUtils.radToDeg(Math.atan2(dx, -dz))) % 360 + 360) % 360;
+      compassBearingDeg = Math.round((((tgtHeadingDeg - acHeadingDeg + 540) % 360) - 180) * 100) / 100;
+    }
+
     return {
       active: true,
       gimbalActive,
@@ -1898,9 +1923,52 @@ export class KamikazeManager {
       targetsTotal: this.desiredActiveTargets,
       destroyedCount: this.destroyedCount,
       distanceM: base.distanceM,
-      bearingDeg: base.bearingDeg,
+      bearingDeg: compassBearingDeg,
       lastDestroyTimeSec: this.lastDestroyTimeSec,
     };
+  }
+
+  public getNearestTargetWorldPosition(
+    originPos: THREE.Vector3,
+    outPos: THREE.Vector3,
+    useVisibility = false
+  ): boolean {
+    let nearest: KamikazeTarget | null = null;
+    let nearestDistSq = Infinity;
+
+    for (const t of this.targets) {
+      if (useVisibility ? !t.group.visible : t.destroyed) continue;
+      const dx = t.position.x - originPos.x;
+      const dy = t.position.y + t.centerOffsetY - originPos.y;
+      const dz = t.position.z - originPos.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < nearestDistSq) {
+        nearestDistSq = dSq;
+        nearest = t;
+      }
+    }
+
+    if (useVisibility) {
+      for (const t of this.archivedTargets) {
+        if (!t.group.visible) continue;
+        const dx = t.position.x - originPos.x;
+        const dy = t.position.y + t.centerOffsetY - originPos.y;
+        const dz = t.position.z - originPos.z;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq < nearestDistSq) {
+          nearestDistSq = dSq;
+          nearest = t;
+        }
+      }
+    }
+
+    if (!nearest) return false;
+    outPos.set(
+      nearest.position.x,
+      nearest.position.y + nearest.centerOffsetY,
+      nearest.position.z
+    );
+    return true;
   }
 
   public getTelemetry(
@@ -1984,8 +2052,8 @@ export class KamikazeManager {
       dronesTotal: 0,
       respawning: false,
       distanceM: Math.round(distanceM),
-      bearingDeg: Math.round(bearingDeg),
-      elevationDeg: Math.round(elevationDeg),
+      bearingDeg: Math.round(bearingDeg * 100) / 100,
+      elevationDeg: Math.round(elevationDeg * 100) / 100,
       inFront,
       impactSpeedKmh: this.lastImpactSpeedKmh,
       destroyTimeSec: this.lastDestroyTimeSec,
