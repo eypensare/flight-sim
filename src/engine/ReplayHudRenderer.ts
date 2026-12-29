@@ -13,6 +13,12 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+function formatPinDistance(distM: number): string {
+  const safe = Math.max(0, distM);
+  if (safe >= 1000) return `${(safe / 1000).toFixed(1)}km`;
+  return `${Math.round(safe)}m`;
+}
+
 function getCardinalShort(deg: number): string {
   const norm = ((deg % 360) + 360) % 360;
   if (norm === 0) return 'N';
@@ -196,7 +202,7 @@ function renderJetHud(
   const stageW = Math.min(width * 0.92, Math.max(500 * s, width * 0.50));
   const stageH = stageW * (VIEW_H / VIEW_W);
   const u = stageW / VIEW_W;
-  const centerYPct = isCockpit ? 44 : 50;
+  const centerYPct = 50;
   const hudCy = height * (centerYPct / 100);
 
   const cageRx = 148 * u;
@@ -407,32 +413,72 @@ function renderJetHud(
     }
   }
 
-  // Target bearing diamond along heading arc
+  // Gray Zone Warfare Tactical Target Waypoint Pin riding outer upper edge of compass arc
   if (siha && siha.targetsRemaining > 0) {
-    const bThetaDeg = (clamp(siha.bearingDeg, -35, 35) / 35) * 46;
+    const rawBearingDeg = siha.bearingDeg;
+    const inArc = Math.abs(rawBearingDeg) <= 35;
+    const bThetaDeg = (clamp(rawBearingDeg, -35, 35) / 35) * 46;
     const bRad = (bThetaDeg * Math.PI) / 180;
-    const bx = cx + (cageRx - 5 * u) * Math.sin(bRad);
-    const by = hudCy - (cageRy - 5 * u) * Math.cos(bRad);
-    const inArc = Math.abs(siha.bearingDeg) <= 35;
+    const arcX = cx + cageRx * Math.sin(bRad);
+    const arcY = hudCy - cageRy * Math.cos(bRad);
+    const [bNx, bNy] = ellipseOutwardNormal(cageRx, cageRy, bRad, false);
+    const centerAvoid = Math.max(0, 1 - Math.abs(bThetaDeg) / 13) * 12;
+    const labelDist = (23 + centerAvoid) * u;
+    const lx = arcX + bNx * labelDist;
+    const ly = arcY + bNy * labelDist;
+    const distText = formatPinDistance(siha.distanceM);
+    const offLeft = !inArc && rawBearingDeg < -35;
+    const offRight = !inArc && rawBearingDeg > 35;
 
     ctx.save();
-    ctx.translate(bx, by);
-    ctx.rotate(((bThetaDeg * 0.62) * Math.PI) / 180);
-    ctx.globalAlpha = 0.92;
+    ctx.translate(arcX, arcY);
+    ctx.rotate(((bThetaDeg * 0.68) * Math.PI) / 180);
+    ctx.strokeStyle = hudAmber;
+    ctx.globalAlpha = 0.85;
+    ctx.lineWidth = 1.0 * u;
     ctx.beginPath();
-    ctx.moveTo(0, -4.5 * u);
-    ctx.lineTo(4 * u, 0);
-    ctx.lineTo(0, 4.5 * u);
-    ctx.lineTo(-4 * u, 0);
+    ctx.moveTo(0, -1 * u);
+    ctx.lineTo(0, -14 * u);
+    ctx.stroke();
+
+    ctx.globalAlpha = inArc ? 0.96 : 0.78;
+    ctx.fillStyle = hudAmber;
+    ctx.strokeStyle = '#0a0a0a';
+    ctx.lineWidth = 0.65 * u;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -1.5 * u);
+    ctx.lineTo(-4.2 * u, -9.5 * u);
+    ctx.lineTo(-1.5 * u, -8.2 * u);
+    ctx.lineTo(-1.5 * u, -13.2 * u);
+    ctx.lineTo(1.5 * u, -13.2 * u);
+    ctx.lineTo(1.5 * u, -8.2 * u);
+    ctx.lineTo(4.2 * u, -9.5 * u);
     ctx.closePath();
-    if (inArc) {
-      ctx.fillStyle = hudGreen;
-      ctx.fill();
-    }
-    ctx.strokeStyle = hudGreen;
-    ctx.lineWidth = 1.35 * u;
+    ctx.fill();
     ctx.stroke();
     ctx.restore();
+
+    ctx.globalAlpha = inArc ? 0.98 : 0.95;
+    ctx.fillStyle = hudAmber;
+    ctx.font = monoFont(8.8, 700);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      offLeft ? `◂ ${distText}` : offRight ? `${distText} ▸` : distText,
+      lx,
+      ly
+    );
+
+    if (offLeft) {
+      ctx.font = monoFont(11, 700);
+      ctx.textAlign = 'right';
+      ctx.fillText('◂', arcX - 11 * u, arcY + 2 * u);
+    } else if (offRight) {
+      ctx.font = monoFont(11, 700);
+      ctx.textAlign = 'left';
+      ctx.fillText('▸', arcX + 11 * u, arcY + 2 * u);
+    }
   }
 
   // Center heading lubber triangle & frameless readout
@@ -512,20 +558,20 @@ function renderJetHud(
   ctx.closePath();
   ctx.fill();
 
-  // Fixed nose waterline boresight cross (cockpit only)
-  if (isCockpit) {
+  // Fixed nose waterline boresight cross (cockpit or active gun)
+  if (isCockpit || isGun) {
     ctx.strokeStyle = hudGreen;
-    ctx.globalAlpha = 0.38;
+    ctx.globalAlpha = isGun ? 0.5 : 0.38;
     ctx.lineWidth = 1.0 * u;
     ctx.beginPath();
-    ctx.moveTo(cx - 7 * u, hudCy);
+    ctx.moveTo(cx - 8 * u, hudCy);
     ctx.lineTo(cx - 2.5 * u, hudCy);
     ctx.moveTo(cx + 2.5 * u, hudCy);
-    ctx.lineTo(cx + 7 * u, hudCy);
-    ctx.moveTo(cx, hudCy - 7 * u);
+    ctx.lineTo(cx + 8 * u, hudCy);
+    ctx.moveTo(cx, hudCy - 8 * u);
     ctx.lineTo(cx, hudCy - 2.5 * u);
     ctx.moveTo(cx, hudCy + 2.5 * u);
-    ctx.lineTo(cx, hudCy + 7 * u);
+    ctx.lineTo(cx, hudCy + 8 * u);
     ctx.stroke();
   }
 
