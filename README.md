@@ -13,3 +13,5 @@ https://eypensare.github.io/flight-sim/
 
 ## Teknolojiler
 React, TypeScript, Vite, Three.js, Rapier3D, Tailwind CSS
+
+
