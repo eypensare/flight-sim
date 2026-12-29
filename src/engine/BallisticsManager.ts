@@ -80,9 +80,9 @@ const WEAPON_SPECS: Record<WeaponType, WeaponSpec> = {
     label: 'M61 Vulcan 20mm',
     kind: 'gun',
     maxAmmo: 510,
-    cooldownSec: 0.045,
-    dragCoeff: 0.00038,
-    muzzleSpeedMs: 680,
+    cooldownSec: 0.048,
+    dragCoeff: 0.00012,
+    muzzleSpeedMs: 1030,
     blastRadiusM: 3.5,
     burnTimeSec: 0,
     burnAccelMs2: 0,
@@ -94,9 +94,9 @@ const WEAPON_SPECS: Record<WeaponType, WeaponSpec> = {
     label: 'GAU-8 Avenger 30mm',
     kind: 'gun',
     maxAmmo: 1150,
-    cooldownSec: 0.036,
-    dragCoeff: 0.00032,
-    muzzleSpeedMs: 720,
+    cooldownSec: 0.040,
+    dragCoeff: 0.00011,
+    muzzleSpeedMs: 1010,
     blastRadiusM: 5.5,
     burnTimeSec: 0,
     burnAccelMs2: 0,
@@ -111,6 +111,17 @@ const AIRCRAFT_LOADOUTS: Partial<Record<AircraftId, WeaponType[]>> = {
   f22a: ['gun_20mm', 'gbu12'],
   a10c: ['gun_30mm', 'maverick', 'mk82'],
 };
+
+const GUN_WING_POD_CONFIG: Record<
+  string,
+  { x: number; y: number; z: number; boresightY: number }
+> = {
+  f16c: { x: 2.05, y: -1.12, z: -0.35, boresightY: 0.04 },
+  f22a: { x: 2.45, y: -1.02, z: -0.55, boresightY: 0.02 },
+  a10c: { x: 2.75, y: -0.45, z: -0.85, boresightY: 1.08 },
+  default: { x: 2.1, y: -0.85, z: -0.45, boresightY: 0.05 },
+};
+const DEFAULT_GUN_CONVERGENCE_M = 520;
 
 const GRAVITY_MS2 = 9.81;
 
@@ -190,9 +201,41 @@ export class BallisticsManager {
 
   private slots: Array<{ spec: WeaponSpec; ammo: number }> = [];
   private activeSlotIdx = 0;
+  private currentAircraftId: AircraftId = 'f16c';
   private cooldown = 0;
   private projectiles: ActiveProjectile[] = [];
   private replayProjectiles: ActiveProjectile[] = [];
+
+  // Dual wing-pod muzzle flashes
+  private leftMuzzleFlash: THREE.Group;
+  private rightMuzzleFlash: THREE.Group;
+  private muzzleFlashTimer = 0;
+  private muzzleFlashCoreGeo = new THREE.SphereGeometry(0.22, 8, 8);
+  private muzzleFlashConeGeo = new THREE.ConeGeometry(0.24, 1.35, 8);
+  private muzzleFlashFlareGeo = new THREE.PlaneGeometry(0.95, 0.22);
+  private muzzleFlashCoreMat = new THREE.MeshBasicMaterial({
+    color: 0xfff5cc,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  private muzzleFlashConeMat = new THREE.MeshBasicMaterial({
+    color: 0xff9429,
+    transparent: true,
+    opacity: 0.85,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  private muzzleFlashFlareMat = new THREE.MeshBasicMaterial({
+    color: 0xffd27a,
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
 
   // 3D CCIP ground reticle & laser designation dot
   private ccipGroup: THREE.Group;
@@ -212,7 +255,7 @@ export class BallisticsManager {
   // Shared geometries & materials
   private bombBodyGeo = new THREE.CylinderGeometry(0.18, 0.22, 1.8, 10);
   private missileBodyGeo = new THREE.CylinderGeometry(0.12, 0.14, 2.0, 10);
-  private tracerGeo = new THREE.CylinderGeometry(0.08, 0.08, 2.4, 6);
+  private tracerGeo = new THREE.CylinderGeometry(0.075, 0.075, 3.4, 6);
   private flameGeo = new THREE.ConeGeometry(0.18, 1.6, 8);
   private bombMat = new THREE.MeshStandardMaterial({ color: 0x3b4238, roughness: 0.55, metalness: 0.35 });
   private missileMat = new THREE.MeshStandardMaterial({ color: 0xd4d4d8, roughness: 0.45, metalness: 0.4 });
@@ -229,9 +272,15 @@ export class BallisticsManager {
   // Reusable math objects
   private tmpForward = new THREE.Vector3();
   private tmpRight = new THREE.Vector3();
+  private tmpLocalUp = new THREE.Vector3();
   private tmpDir = new THREE.Vector3();
+  private tmpAimPoint = new THREE.Vector3();
+  private tmpBoresightOrigin = new THREE.Vector3();
+  private tmpConvFallback = new THREE.Vector3();
   private tmpQuat = new THREE.Quaternion();
+  private tmpTwistQuat = new THREE.Quaternion();
   private tmpUp = new THREE.Vector3(0, 1, 0);
+  private tmpNegZ = new THREE.Vector3(0, 0, -1);
   private tmpSimPos = new THREE.Vector3();
   private tmpSimPrev = new THREE.Vector3();
   private tmpSimVel = new THREE.Vector3();
@@ -241,6 +290,7 @@ export class BallisticsManager {
   private tmpOmega = new THREE.Vector3();
   private tmpAccel = new THREE.Vector3();
   private tmpProj = new THREE.Vector3();
+  private tmpOffset = new THREE.Vector3();
 
   constructor(scene: THREE.Scene, physics: PhysicsWorld, kamikaze: KamikazeManager) {
     this.scene = scene;
@@ -256,6 +306,14 @@ export class BallisticsManager {
     this.tracerGeo.rotateX(Math.PI / 2);
     this.flameGeo.rotateX(-Math.PI / 2);
     this.flameGeo.translate(0, 0, 1.5);
+    this.muzzleFlashConeGeo.rotateX(-Math.PI / 2);
+    this.muzzleFlashConeGeo.translate(0, 0, -0.7);
+
+    // Dual wing-pod muzzle flashes
+    this.leftMuzzleFlash = this.createMuzzleFlashGroup();
+    this.rightMuzzleFlash = this.createMuzzleFlashGroup();
+    this.root.add(this.leftMuzzleFlash);
+    this.root.add(this.rightMuzzleFlash);
 
     // 3D CCIP reticle
     this.ccipGroup = new THREE.Group();
@@ -289,8 +347,97 @@ export class BallisticsManager {
     this.root.add(this.laserDot);
   }
 
+  private createMuzzleFlashGroup(): THREE.Group {
+    const grp = new THREE.Group();
+    grp.visible = false;
+    const core = new THREE.Mesh(this.muzzleFlashCoreGeo, this.muzzleFlashCoreMat);
+    grp.add(core);
+    const cone = new THREE.Mesh(this.muzzleFlashConeGeo, this.muzzleFlashConeMat);
+    grp.add(cone);
+    const flareA = new THREE.Mesh(this.muzzleFlashFlareGeo, this.muzzleFlashFlareMat);
+    const flareB = new THREE.Mesh(this.muzzleFlashFlareGeo, this.muzzleFlashFlareMat);
+    flareB.rotation.z = Math.PI / 2;
+    flareA.position.z = -0.15;
+    flareB.position.z = -0.15;
+    grp.add(flareA, flareB);
+    return grp;
+  }
+
+  private getGunPodConfig() {
+    return GUN_WING_POD_CONFIG[this.currentAircraftId] ?? GUN_WING_POD_CONFIG.default;
+  }
+
+  private syncMuzzleFlashesPose(
+    originPos: THREE.Vector3,
+    aircraftQuat: THREE.Quaternion,
+    randomizeTwist = false
+  ): void {
+    const cfg = this.getGunPodConfig();
+    this.tmpOffset.set(-cfg.x, cfg.y, cfg.z).applyQuaternion(aircraftQuat).add(originPos);
+    this.leftMuzzleFlash.position.copy(this.tmpOffset);
+    this.tmpOffset.set(cfg.x, cfg.y, cfg.z).applyQuaternion(aircraftQuat).add(originPos);
+    this.rightMuzzleFlash.position.copy(this.tmpOffset);
+
+    if (randomizeTwist) {
+      this.tmpTwistQuat.setFromAxisAngle(this.tmpNegZ, Math.random() * Math.PI);
+      this.leftMuzzleFlash.quaternion.copy(aircraftQuat).multiply(this.tmpTwistQuat);
+      this.tmpTwistQuat.setFromAxisAngle(this.tmpNegZ, Math.random() * Math.PI);
+      this.rightMuzzleFlash.quaternion.copy(aircraftQuat).multiply(this.tmpTwistQuat);
+      const s = 0.85 + Math.random() * 0.4;
+      this.leftMuzzleFlash.scale.setScalar(s);
+      this.rightMuzzleFlash.scale.setScalar(0.85 + Math.random() * 0.4);
+    } else {
+      this.leftMuzzleFlash.quaternion.copy(aircraftQuat);
+      this.rightMuzzleFlash.quaternion.copy(aircraftQuat);
+    }
+  }
+
+  private resolveGunConvergenceDist(
+    boresightOrigin: THREE.Vector3,
+    forwardDir: THREE.Vector3
+  ): number {
+    let bestDist = Infinity;
+
+    const rayToi = this.physics.castRay(boresightOrigin, forwardDir, 950);
+    if (rayToi !== null && rayToi > 20) {
+      bestDist = rayToi;
+    }
+
+    const targets = this.kamikaze.getLivingTargets();
+    for (const t of targets) {
+      const tx = t.position.x - boresightOrigin.x;
+      const ty = t.position.y + t.centerOffsetY - boresightOrigin.y;
+      const tz = t.position.z - boresightOrigin.z;
+      const proj = tx * forwardDir.x + ty * forwardDir.y + tz * forwardDir.z;
+      if (proj < 25 || proj > 950) continue;
+      const perpSq = tx * tx + ty * ty + tz * tz - proj * proj;
+      const tubeR = Math.max(12, t.hitRadius + 4);
+      if (perpSq <= tubeR * tubeR && proj < bestDist) {
+        bestDist = proj;
+      }
+    }
+
+    if (bestDist < Infinity) {
+      return Math.max(120, Math.min(950, bestDist));
+    }
+
+    if (this.hasLock) {
+      this.tmpRelPos.subVectors(this.lockedTargetPos, boresightOrigin);
+      const len = this.tmpRelPos.length();
+      if (len > 40) {
+        const dot = this.tmpRelPos.dot(forwardDir) / len;
+        if (dot > 0.97) {
+          return Math.max(140, Math.min(900, this.lockedTargetDistM));
+        }
+      }
+    }
+
+    return DEFAULT_GUN_CONVERGENCE_M;
+  }
+
   public configureForAircraft(aircraftId: AircraftId): void {
     this.clear();
+    this.currentAircraftId = aircraftId;
     const list = AIRCRAFT_LOADOUTS[aircraftId] ?? [];
     this.slots = list.map((wId) => ({
       spec: WEAPON_SPECS[wId],
@@ -380,6 +527,13 @@ export class BallisticsManager {
   }
 
   public updateReplayProjectiles(dt: number): void {
+    if (this.muzzleFlashTimer > 0) {
+      this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
+      if (this.muzzleFlashTimer <= 0) {
+        this.leftMuzzleFlash.visible = false;
+        this.rightMuzzleFlash.visible = false;
+      }
+    }
     const targets = this.kamikaze.getLivingTargets();
     for (let i = this.replayProjectiles.length - 1; i >= 0; i--) {
       const p = this.replayProjectiles[i];
@@ -498,10 +652,10 @@ export class BallisticsManager {
     aircraftQuat: THREE.Quaternion,
     aircraftVel: THREE.Vector3,
     useContinuousGun: boolean
-  ): FiredProjectileInfo | null {
+  ): FiredProjectileInfo[] {
     const slot = this.slots[this.activeSlotIdx];
-    if (!slot || slot.ammo <= 0 || this.cooldown > 0) return null;
-    if (useContinuousGun && slot.spec.kind !== 'gun') return null;
+    if (!slot || slot.ammo <= 0 || this.cooldown > 0) return [];
+    if (useContinuousGun && slot.spec.kind !== 'gun') return [];
 
     const spec = slot.spec;
     slot.ammo -= 1;
@@ -509,24 +663,73 @@ export class BallisticsManager {
 
     this.tmpForward.set(0, 0, -1).applyQuaternion(aircraftQuat).normalize();
     this.tmpRight.set(1, 0, 0).applyQuaternion(aircraftQuat).normalize();
+    this.tmpLocalUp.set(0, 1, 0).applyQuaternion(aircraftQuat).normalize();
 
-    const startPos = originPos.clone();
     if (spec.kind === 'gun') {
-      startPos.addScaledVector(this.tmpForward, 6.5);
-      startPos.y -= 0.45;
-      // Subtle dispersion for realistic gun spray
-      this.tmpDir.copy(this.tmpForward);
-      this.tmpDir.x += (Math.random() - 0.5) * 0.012;
-      this.tmpDir.y += (Math.random() - 0.5) * 0.012;
-      this.tmpDir.z += (Math.random() - 0.5) * 0.012;
-      this.tmpDir.normalize();
-    } else {
-      // Alternate left/right wing pylon offset
-      const side = slot.ammo % 2 === 0 ? 1 : -1;
-      startPos.addScaledVector(this.tmpRight, side * 1.9);
-      startPos.y -= 0.85;
-      this.tmpDir.copy(this.tmpForward);
+      const cfg = this.getGunPodConfig();
+      this.tmpBoresightOrigin.copy(originPos).addScaledVector(this.tmpLocalUp, cfg.boresightY);
+      const convDist = this.resolveGunConvergenceDist(this.tmpBoresightOrigin, this.tmpForward);
+      this.tmpAimPoint.copy(this.tmpBoresightOrigin).addScaledVector(this.tmpForward, convDist);
+
+      const forwardAirspeed = Math.max(0, aircraftVel.dot(this.tmpForward));
+      const totalSpeed = spec.muzzleSpeedMs + forwardAirspeed;
+
+      const firedList: FiredProjectileInfo[] = [];
+      for (const side of [-1, 1] as const) {
+        const startPos = new THREE.Vector3(side * cfg.x, cfg.y, cfg.z)
+          .applyQuaternion(aircraftQuat)
+          .add(originPos);
+
+        this.tmpDir.subVectors(this.tmpAimPoint, startPos).normalize();
+        this.tmpDir.x += (Math.random() - 0.5) * 0.0038;
+        this.tmpDir.y += (Math.random() - 0.5) * 0.0038;
+        this.tmpDir.z += (Math.random() - 0.5) * 0.0038;
+        this.tmpDir.normalize();
+
+        const initVel = this.tmpDir.clone().multiplyScalar(totalSpeed);
+        const mesh = new THREE.Mesh(
+          this.tracerGeo,
+          spec.id === 'gun_30mm' ? this.tracer30Mat : this.tracer20Mat
+        );
+        mesh.position.copy(startPos);
+        this.tmpQuat.setFromUnitVectors(this.tmpNegZ, this.tmpDir);
+        mesh.quaternion.copy(this.tmpQuat);
+        this.root.add(mesh);
+
+        this.projectiles.push({
+          spec,
+          mesh,
+          position: startPos,
+          prevPosition: startPos.clone(),
+          velocity: initVel,
+          age: 0,
+          maxAge: 2.2,
+          targetPoint: null,
+          targetId: null,
+        });
+
+        firedList.push({
+          spec,
+          spawnPos: startPos.clone(),
+          initVel: initVel.clone(),
+          targetPoint: null,
+        });
+      }
+
+      this.muzzleFlashTimer = 0.046;
+      this.leftMuzzleFlash.visible = true;
+      this.rightMuzzleFlash.visible = true;
+      this.syncMuzzleFlashesPose(originPos, aircraftQuat, true);
+
+      return firedList;
     }
+
+    // Alternate left/right wing pylon offset in aircraft local frame
+    const side = slot.ammo % 2 === 0 ? 1 : -1;
+    const startPos = new THREE.Vector3(side * 1.9, -0.85, 0)
+      .applyQuaternion(aircraftQuat)
+      .add(originPos);
+    this.tmpDir.copy(this.tmpForward);
 
     // Inherit aircraft instantaneous velocity vector + muzzle velocity
     const initVel = aircraftVel.clone();
@@ -543,7 +746,7 @@ export class BallisticsManager {
 
     if (spec.kind === 'bomb') {
       mesh = new THREE.Mesh(this.bombBodyGeo, this.bombMat);
-    } else if (spec.kind === 'missile') {
+    } else {
       const grp = new THREE.Group();
       const body = new THREE.Mesh(this.missileBodyGeo, this.missileMat);
       grp.add(body);
@@ -565,16 +768,11 @@ export class BallisticsManager {
           );
         }
       }
-    } else {
-      mesh = new THREE.Mesh(
-        this.tracerGeo,
-        spec.id === 'gun_30mm' ? this.tracer30Mat : this.tracer20Mat
-      );
     }
 
     mesh.position.copy(startPos);
     if (initVel.lengthSq() > 0.5) {
-      this.tmpQuat.setFromUnitVectors(new THREE.Vector3(0, 0, -1), initVel.clone().normalize());
+      this.tmpQuat.setFromUnitVectors(this.tmpNegZ, initVel.clone().normalize());
       mesh.quaternion.copy(this.tmpQuat);
     }
     this.root.add(mesh);
@@ -586,18 +784,20 @@ export class BallisticsManager {
       prevPosition: startPos.clone(),
       velocity: initVel,
       age: 0,
-      maxAge: spec.kind === 'gun' ? 3.2 : 18.0,
+      maxAge: 18.0,
       flameMesh,
       targetPoint,
       targetId,
     });
 
-    return {
-      spec,
-      spawnPos: startPos.clone(),
-      initVel: initVel.clone(),
-      targetPoint: targetPoint ? targetPoint.clone() : null,
-    };
+    return [
+      {
+        spec,
+        spawnPos: startPos.clone(),
+        initVel: initVel.clone(),
+        targetPoint: targetPoint ? targetPoint.clone() : null,
+      },
+    ];
   }
 
   private findBestForwardTarget(origin: THREE.Vector3, forward: THREE.Vector3) {
@@ -632,6 +832,13 @@ export class BallisticsManager {
   ): void {
     if (this.cooldown > 0) {
       this.cooldown = Math.max(0, this.cooldown - dt);
+    }
+    if (this.muzzleFlashTimer > 0) {
+      this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
+      if (this.muzzleFlashTimer <= 0) {
+        this.leftMuzzleFlash.visible = false;
+        this.rightMuzzleFlash.visible = false;
+      }
     }
 
     const targets = this.kamikaze.getLivingTargets();
@@ -775,6 +982,10 @@ export class BallisticsManager {
     aircraftVel: THREE.Vector3,
     show3dMarker: boolean
   ): void {
+    if (this.muzzleFlashTimer > 0) {
+      this.syncMuzzleFlashesPose(originPos, aircraftQuat, false);
+    }
+
     const slot = this.slots[this.activeSlotIdx];
     if (!slot) {
       this.ccipVisible = false;
@@ -785,6 +996,7 @@ export class BallisticsManager {
 
     const spec = slot.spec;
     this.tmpForward.set(0, 0, -1).applyQuaternion(aircraftQuat).normalize();
+    this.tmpLocalUp.set(0, 1, 0).applyQuaternion(aircraftQuat).normalize();
 
     // Update target lock indicator for guided missiles / HUD
     const best = this.findBestForwardTarget(originPos, this.tmpForward);
@@ -822,15 +1034,111 @@ export class BallisticsManager {
       return;
     }
 
-    const stepDt = spec.kind === 'gun' ? 0.05 : 0.14;
-    const maxSteps = spec.kind === 'gun' ? 42 : 70;
+    if (spec.kind === 'gun') {
+      const cfg = this.getGunPodConfig();
+      this.tmpBoresightOrigin.copy(originPos).addScaledVector(this.tmpLocalUp, cfg.boresightY);
+      const convDist = this.resolveGunConvergenceDist(this.tmpBoresightOrigin, this.tmpForward);
+      const forwardAirspeed = Math.max(0, aircraftVel.dot(this.tmpForward));
+
+      this.tmpSimPos.copy(this.tmpBoresightOrigin);
+      this.tmpSimVel.copy(this.tmpForward).multiplyScalar(spec.muzzleSpeedMs + forwardAirspeed);
+      this.tmpConvFallback.copy(this.tmpBoresightOrigin).addScaledVector(this.tmpForward, convDist);
+      let capturedConv = false;
+      let hitSurface = false;
+      let inRange = false;
+
+      const targets = this.kamikaze.getLivingTargets();
+      const stepDt = 0.025;
+      const maxSteps = 46;
+
+      for (let s = 0; s < maxSteps; s++) {
+        this.tmpSimPrev.copy(this.tmpSimPos);
+        this.tmpSimVel.y -= GRAVITY_MS2 * stepDt;
+        const dragFactor = spec.dragCoeff * this.tmpSimVel.length() * stepDt;
+        if (dragFactor > 0) {
+          this.tmpSimVel.multiplyScalar(Math.max(0.2, 1.0 - dragFactor));
+        }
+        this.tmpSimPos.addScaledVector(this.tmpSimVel, stepDt);
+
+        if (!capturedConv && this.tmpSimPos.distanceTo(this.tmpBoresightOrigin) >= convDist) {
+          this.tmpConvFallback.copy(this.tmpSimPos);
+          capturedConv = true;
+        }
+
+        // Direct target sphere hit check
+        for (const t of targets) {
+          const rad = t.hitRadius + 3.5;
+          const dSq = segmentToSphereSq(
+            this.tmpSimPrev.x,
+            this.tmpSimPrev.y,
+            this.tmpSimPrev.z,
+            this.tmpSimPos.x,
+            this.tmpSimPos.y,
+            this.tmpSimPos.z,
+            t.position.x,
+            t.position.y + t.centerOffsetY,
+            t.position.z
+          );
+          if (dSq <= rad * rad) {
+            this.ccipWorldPos.copy(this.tmpSimPos);
+            hitSurface = true;
+            inRange = true;
+            break;
+          }
+        }
+        if (hitSurface) break;
+
+        this.tmpStep.subVectors(this.tmpSimPos, this.tmpSimPrev);
+        const stepLen = this.tmpStep.length();
+        if (stepLen > 0.05) {
+          this.tmpStep.divideScalar(stepLen);
+          const toi = this.physics.castRay(this.tmpSimPrev, this.tmpStep, stepLen);
+          if (toi !== null) {
+            this.ccipWorldPos.copy(this.tmpSimPrev).addScaledVector(this.tmpStep, toi);
+            hitSurface = true;
+            break;
+          }
+        }
+
+        if (this.tmpSimPos.y <= 0) {
+          const denom = this.tmpSimPrev.y - this.tmpSimPos.y;
+          const frac = denom > 1e-4 ? Math.max(0, Math.min(1, this.tmpSimPrev.y / denom)) : 1;
+          this.ccipWorldPos.lerpVectors(this.tmpSimPrev, this.tmpSimPos, frac);
+          this.ccipWorldPos.y = 0;
+          hitSurface = true;
+          break;
+        }
+      }
+
+      if (hitSurface) {
+        if (!inRange) {
+          for (const t of targets) {
+            const r = Math.max(12, t.hitRadius + 5);
+            const dx = t.position.x - this.ccipWorldPos.x;
+            const dy = t.position.y + t.centerOffsetY - this.ccipWorldPos.y;
+            const dz = t.position.z - this.ccipWorldPos.z;
+            if (dx * dx + dy * dy + dz * dz <= r * r) {
+              inRange = true;
+              break;
+            }
+          }
+        }
+        this.ccipInRange = inRange;
+      } else {
+        this.ccipWorldPos.copy(this.tmpConvFallback);
+        this.ccipInRange = false;
+      }
+
+      this.ccipVisible = true;
+      this.ccipGroup.visible = false;
+      return;
+    }
+
+    const stepDt = 0.14;
+    const maxSteps = 70;
 
     this.tmpSimPos.copy(originPos);
-    if (spec.kind === 'gun') {
-      this.tmpSimPos.addScaledVector(this.tmpForward, 6.5);
-    } else {
-      this.tmpSimPos.y -= 0.85;
-    }
+    this.tmpSimPos.y -= 0.85;
 
     this.tmpSimVel.copy(aircraftVel);
     if (spec.muzzleSpeedMs > 0) {
@@ -1001,6 +1309,9 @@ export class BallisticsManager {
     }
     this.projectiles = [];
     this.clearReplayProjectiles();
+    this.muzzleFlashTimer = 0;
+    this.leftMuzzleFlash.visible = false;
+    this.rightMuzzleFlash.visible = false;
     this.ccipGroup.visible = false;
     this.ccipVisible = false;
     this.laserDot.visible = false;
@@ -1010,6 +1321,12 @@ export class BallisticsManager {
 
   public dispose(): void {
     this.clear();
+    this.muzzleFlashCoreGeo.dispose();
+    this.muzzleFlashConeGeo.dispose();
+    this.muzzleFlashFlareGeo.dispose();
+    this.muzzleFlashCoreMat.dispose();
+    this.muzzleFlashConeMat.dispose();
+    this.muzzleFlashFlareMat.dispose();
     this.bombBodyGeo.dispose();
     this.missileBodyGeo.dispose();
     this.tracerGeo.dispose();
