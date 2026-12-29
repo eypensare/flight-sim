@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { AlertTriangle, Crosshair, Home, Play, RotateCcw, Settings } from 'lucide-react';
-import type {
-  FlightMode,
-  GamePhase,
-  GameSettings,
-  TelemetryData,
+import {
+  AIRCRAFT_CATALOG,
+  type FlightMode,
+  type GamePhase,
+  type GameSettings,
+  type TelemetryData,
 } from '../engine/types';
 import type { FlightStats } from '../App';
 import { SettingsPanel } from './SettingsPanel';
@@ -45,26 +46,39 @@ function formatFlightTime(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function StatCell({
+function BlackboxStatCell({
   label,
   value,
   unit,
+  subValue,
+  accentClass = 'text-white',
 }: {
   label: string;
   value: string;
   unit?: string;
+  subValue?: string;
+  accentClass?: string;
 }): React.ReactElement {
   return (
-    <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3">
-      <div className="font-mono text-[10px] tracking-[0.18em] uppercase text-zinc-500">
+    <div className="relative rounded-sm bg-white/[0.025] border border-white/10 px-3.5 py-3 overflow-hidden">
+      <div className="absolute top-0 left-0 w-1.5 h-1.5 border-t border-l border-white/25" />
+      <div className="absolute bottom-0 right-0 w-1.5 h-1.5 border-b border-r border-white/25" />
+      <div className="font-mono text-[10px] tracking-[0.2em] uppercase text-zinc-400">
         {label}
       </div>
-      <div className="mt-1 font-mono text-lg font-semibold text-white tabular-nums">
+      <div className={`mt-1.5 font-mono text-xl font-bold tabular-nums leading-none ${accentClass}`}>
         {value}
         {unit && (
-          <span className="ml-1 text-xs font-normal text-zinc-500">{unit}</span>
+          <span className="ml-1.5 text-[11px] font-semibold tracking-wider text-zinc-400">
+            {unit}
+          </span>
         )}
       </div>
+      {subValue && (
+        <div className="mt-1.5 font-mono text-[10px] tracking-[0.14em] uppercase text-zinc-500 tabular-nums">
+          {subValue}
+        </div>
+      )}
     </div>
   );
 }
@@ -91,6 +105,30 @@ export function PauseOverlay({
   const isEndScreen = isCrashed || isTargetDestroyed;
   const [showFullSettings, setShowFullSettings] = useState(false);
 
+  const aircraftId = telemetry.aircraftId ?? 'drone';
+  const aircraftEntry = AIRCRAFT_CATALOG[aircraftId];
+  const isJet =
+    telemetry.mode === 'jet' ||
+    aircraftId === 'f16c' ||
+    aircraftId === 'f22a' ||
+    aircraftId === 'a10c' ||
+    Boolean(aircraftEntry?.isJet);
+  const isSiha = telemetry.mode === 'siha' || aircraftId === 'mq9_reaper';
+  const isKamikazeFailed =
+    isCrashed &&
+    telemetry.mode === 'kamikaze' &&
+    telemetry.kamikaze?.missionOutcome === 'failed';
+
+  const modeLabel = isJet
+    ? 'JET'
+    : isSiha
+      ? 'SİHA'
+      : telemetry.mode === 'kamikaze'
+        ? 'KAMİKAZE'
+        : telemetry.mode === 'fly'
+          ? 'FLY'
+          : 'TRAINING';
+
   const handleFlightMode = (mode: FlightMode) => {
     if (mode !== telemetry.flightMode) onToggleFlightMode?.();
   };
@@ -114,14 +152,284 @@ export function PauseOverlay({
     );
   }
 
+  // Dedicated Cinematic Tactical Blackbox Telemetry End Screen (all modes)
+  if (isEndScreen) {
+    const peakKmh = Math.round(Math.max(flightStats.peakSpeedKmh, telemetry.speedKmh));
+    const peakKts = Math.max(
+      telemetry.aircraft?.peakAirspeedKts ?? 0,
+      Math.round(peakKmh / 1.852)
+    );
+    const peakMach = Math.max(
+      telemetry.aircraft?.peakMach ?? 0,
+      flightStats.peakMach,
+      peakKmh / 1225
+    );
+    const maxAltM = Math.max(flightStats.maxAltitudeM, telemetry.altitudeM);
+    const maxG = Math.max(
+      1.0,
+      telemetry.maxGForce ?? 1.0,
+      telemetry.aircraft?.maxG ?? 1.0,
+      flightStats.maxG
+    );
+
+    const bracketColor = isTargetDestroyed ? 'border-amber-400/75' : 'border-red-500/75';
+    const hazardGradient = isTargetDestroyed
+      ? 'repeating-linear-gradient(-45deg, rgba(245,158,11,0.85) 0px, rgba(245,158,11,0.85) 8px, rgba(16,185,129,0.55) 8px, rgba(16,185,129,0.55) 16px)'
+      : 'repeating-linear-gradient(-45deg, rgba(239,68,68,0.9) 0px, rgba(239,68,68,0.9) 8px, rgba(245,158,11,0.65) 8px, rgba(245,158,11,0.65) 16px)';
+
+    const headerTitle = isTargetDestroyed
+      ? isSiha || telemetry.mode === 'kamikaze'
+        ? 'Tüm Hedefler İmha Edildi'
+        : 'Hedef İmha Edildi'
+      : isJet
+        ? 'HAVA ARACI DÜŞTÜ'
+        : isKamikazeFailed
+          ? 'Görev Başarısız — Drone Hakkı Bitti'
+          : 'Sinyal Kaybı — Araç Düştü';
+
+    const headerSubtitle = isTargetDestroyed
+      ? isSiha || telemetry.mode === 'kamikaze'
+        ? 'MISSION COMPLETE // ALL TARGETS DESTROYED'
+        : 'TARGET DESTROYED // IMPACT CONFIRMED'
+      : isJet
+        ? 'IMPACT // EJECT · BLACKBOX TELEMETRY'
+        : isKamikazeFailed
+          ? 'MISSION FAILED // DRONES EXHAUSTED'
+          : 'NO SIGNAL // MOTOR CUT';
+
+    return (
+      <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-zinc-950/45 backdrop-blur-[3px] pointer-events-auto">
+        <div className="relative w-full max-w-xl rounded-md bg-zinc-950/82 backdrop-blur-2xl border border-white/15 shadow-[0_24px_80px_rgba(0,0,0,0.88)] overflow-hidden">
+          {/* Tactical Corner Brackets */}
+          <div className={`pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 z-10 ${bracketColor}`} />
+          <div className={`pointer-events-none absolute top-0 right-0 w-3.5 h-3.5 border-t-2 border-r-2 z-10 ${bracketColor}`} />
+          <div className={`pointer-events-none absolute bottom-0 left-0 w-3.5 h-3.5 border-b-2 border-l-2 z-10 ${bracketColor}`} />
+          <div className={`pointer-events-none absolute bottom-0 right-0 w-3.5 h-3.5 border-b-2 border-r-2 z-10 ${bracketColor}`} />
+
+          {/* Top Hazard / Emergency Status Bar */}
+          <div className="h-1.5 w-full" style={{ backgroundImage: hazardGradient }} />
+
+          {/* Blackbox Metadata Strip */}
+          <div className="px-5 py-2 bg-white/[0.03] border-b border-white/10 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] tracking-[0.2em] uppercase">
+            <span className="inline-flex items-center gap-2 text-zinc-200">
+              <span
+                className={`inline-block w-2 h-2 rounded-full animate-pulse ${
+                  isTargetDestroyed
+                    ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]'
+                    : 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.95)]'
+                }`}
+              />
+              {isTargetDestroyed ? 'BDA // MISSION TELEMETRY' : 'FDR // BLACKBOX REC'}
+            </span>
+            <span className="text-zinc-400 truncate">
+              {aircraftEntry?.name ?? '5" Carbon Quad'} · {modeLabel}
+              {!isJet && !isSiha ? ` · ${telemetry.flightMode}` : ''} · {telemetry.mapName}
+            </span>
+          </div>
+
+          <div className="p-5 sm:p-6 space-y-5">
+            {/* Title Block */}
+            <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+              <div className="space-y-1">
+                <h2
+                  className={`font-mono text-xl sm:text-2xl font-bold tracking-[0.06em] ${
+                    isJet && isCrashed ? 'uppercase text-red-50' : 'text-white'
+                  }`}
+                >
+                  {headerTitle}
+                </h2>
+                <div
+                  className={`font-mono text-[11px] tracking-[0.18em] uppercase ${
+                    isTargetDestroyed ? 'text-amber-300/90' : 'text-red-400/90'
+                  }`}
+                >
+                  {headerSubtitle}
+                </div>
+              </div>
+              {isTargetDestroyed ? (
+                <div className="shrink-0 p-2 rounded-sm border border-amber-400/35 bg-amber-500/10">
+                  <Crosshair className="w-5 h-5 text-amber-300" />
+                </div>
+              ) : (
+                <div className="shrink-0 p-2 rounded-sm border border-red-500/35 bg-red-500/10">
+                  <AlertTriangle className="w-5 h-5 text-red-400 animate-pulse" />
+                </div>
+              )}
+            </div>
+
+            {/* 2x2 Blackbox Telemetry Grid */}
+            <div className="grid grid-cols-2 gap-2.5">
+              {isTargetDestroyed ? (
+                isSiha ? (
+                  <>
+                    <BlackboxStatCell
+                      label="İmha Edilen"
+                      value={`${telemetry.siha?.destroyedCount ?? 0} / ${telemetry.siha?.targetsTotal ?? 0}`}
+                      subValue="HEDEF DOĞRULANDI"
+                      accentClass="text-amber-300"
+                    />
+                    <BlackboxStatCell
+                      label="Geçen Süre"
+                      value={formatFlightTime(
+                        telemetry.siha?.lastDestroyTimeSec ?? telemetry.flightTimeSec
+                      )}
+                      subValue="T+ GÖREV SÜRESİ"
+                    />
+                    <BlackboxStatCell
+                      label="Kalan Mühimmat"
+                      value={`${telemetry.siha?.ammoRemaining ?? 0} / ${telemetry.siha?.ammoMax ?? 12}`}
+                      subValue="MÜHİMMAT ENVANTERİ"
+                    />
+                    <BlackboxStatCell
+                      label="Maks. İrtifa"
+                      value={maxAltM.toFixed(1)}
+                      unit="m"
+                      subValue="MSL TAVAN İRTİFA"
+                    />
+                  </>
+                ) : (
+                  <>
+                    <BlackboxStatCell
+                      label="Çarpma Hızı"
+                      value={String(
+                        Math.round(
+                          telemetry.kamikaze?.impactSpeedKmh || peakKmh
+                        )
+                      )}
+                      unit="KM/H"
+                      subValue="SON TERMİNAL HIZ"
+                      accentClass="text-amber-300"
+                    />
+                    <BlackboxStatCell
+                      label="Geçen Süre"
+                      value={formatFlightTime(
+                        telemetry.kamikaze?.destroyTimeSec ?? telemetry.flightTimeSec
+                      )}
+                      subValue="T+ GÖREV SÜRESİ"
+                    />
+                    <BlackboxStatCell
+                      label="İmha Edilen"
+                      value={`${telemetry.kamikaze?.destroyedCount ?? 1} / ${telemetry.kamikaze?.targetCount ?? 1}`}
+                      subValue="HEDEF DOĞRULANDI"
+                    />
+                    <BlackboxStatCell
+                      label="Kalan Drone"
+                      value={`${telemetry.kamikaze?.dronesRemaining ?? 0} / ${telemetry.kamikaze?.dronesTotal ?? 0}`}
+                      subValue="FİLO DURUMU"
+                    />
+                  </>
+                )
+              ) : isJet ? (
+                <>
+                  <BlackboxStatCell
+                    label="Uçuş Süresi"
+                    value={formatFlightTime(telemetry.flightTimeSec)}
+                    subValue="T+ KAYIT SÜRESİ"
+                  />
+                  <BlackboxStatCell
+                    label="Maks. Hız"
+                    value={String(peakKts)}
+                    unit="KTS"
+                    subValue={`MACH ${peakMach.toFixed(2)} · ${peakKmh} KM/H`}
+                  />
+                  <BlackboxStatCell
+                    label="Maks. İrtifa"
+                    value={maxAltM.toFixed(0)}
+                    unit="m"
+                    subValue="MSL TAVAN İRTİFA"
+                  />
+                  <BlackboxStatCell
+                    label="Maks. G · İmha"
+                    value={maxG.toFixed(1)}
+                    unit="G"
+                    subValue={`İMHA: ${telemetry.siha?.destroyedCount ?? 0}/${telemetry.siha?.targetsTotal ?? 0} HEDEF`}
+                    accentClass={maxG >= 7.5 ? 'text-red-300' : maxG >= 5.5 ? 'text-amber-300' : 'text-emerald-300'}
+                  />
+                </>
+              ) : telemetry.mode === 'kamikaze' && telemetry.kamikaze ? (
+                <>
+                  <BlackboxStatCell
+                    label="İmha Edilen"
+                    value={`${telemetry.kamikaze.destroyedCount} / ${telemetry.kamikaze.targetCount}`}
+                    subValue="HEDEF RAPORU"
+                  />
+                  <BlackboxStatCell
+                    label="Kalan Drone"
+                    value={`${telemetry.kamikaze.dronesRemaining} / ${telemetry.kamikaze.dronesTotal}`}
+                    subValue="FİLO DURUMU"
+                  />
+                  <BlackboxStatCell
+                    label="Uçuş Süresi"
+                    value={formatFlightTime(telemetry.flightTimeSec)}
+                    subValue="T+ KAYIT SÜRESİ"
+                  />
+                  <BlackboxStatCell
+                    label="Maks. Hız"
+                    value={String(peakKmh)}
+                    unit="KM/H"
+                    subValue="TEPE HIZ"
+                  />
+                </>
+              ) : (
+                <>
+                  <BlackboxStatCell
+                    label="Uçuş Süresi"
+                    value={formatFlightTime(telemetry.flightTimeSec)}
+                    subValue="T+ KAYIT SÜRESİ"
+                  />
+                  <BlackboxStatCell
+                    label="Maks. Hız"
+                    value={String(peakKmh)}
+                    unit="KM/H"
+                    subValue="TEPE HIZ"
+                  />
+                  <BlackboxStatCell
+                    label="Maks. İrtifa"
+                    value={maxAltM.toFixed(1)}
+                    unit="m"
+                    subValue="TEPE İRTİFA"
+                  />
+                  <BlackboxStatCell
+                    label="Son Sinyal"
+                    value={`${Math.max(0, Math.round(telemetry.signalPct))}%`}
+                    unit="RSSI"
+                    subValue="RF BAĞLANTI GÜCÜ"
+                    accentClass={telemetry.signalPct <= 25 ? 'text-red-300' : 'text-white'}
+                  />
+                </>
+              )}
+            </div>
+
+            {/* Primary & Secondary Actions */}
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={onRestart}
+                className="w-full py-3 px-4 rounded-sm bg-white hover:bg-zinc-200 text-zinc-950 font-mono font-bold text-sm tracking-[0.18em] uppercase flex items-center justify-center gap-2 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer shadow-[0_6px_24px_rgba(255,255,255,0.14)]"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Yeniden Başlat</span>
+                <span className="px-1.5 py-0.5 rounded bg-zinc-950/15 font-mono text-[10px] tracking-wider">
+                  R
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onReturnToMenu}
+                className="w-full py-2.5 px-4 rounded-sm bg-white/[0.04] hover:bg-white/[0.1] border border-white/12 text-zinc-300 hover:text-white font-mono text-xs font-semibold tracking-[0.14em] uppercase flex items-center justify-center gap-1.5 transition-all duration-200 cursor-pointer"
+              >
+                <Home className="w-3.5 h-3.5" />
+                <span>Ana Menü</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div
-      className={`absolute inset-0 z-30 flex items-center justify-center p-4 pointer-events-auto ${
-        isEndScreen
-          ? 'bg-black/25 backdrop-blur-[2px]'
-          : 'bg-[#09090b]/60 backdrop-blur-md'
-      }`}
-    >
+    <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-[#09090b]/60 backdrop-blur-md pointer-events-auto">
       <div
         className={`w-full max-w-lg rounded-2xl ${GLASS_PANEL} p-6 space-y-5`}
       >
@@ -129,280 +437,116 @@ export function PauseOverlay({
         <div className="flex items-start justify-between border-b border-white/10 pb-3">
           <div className="space-y-0.5">
             <div className="font-mono text-[10px] tracking-[0.22em] uppercase text-zinc-500">
-              {telemetry.mode === 'jet'
-                ? 'JET'
-                : telemetry.mode === 'siha'
-                  ? 'SİHA'
-                  : telemetry.mode === 'kamikaze'
-                    ? 'KAMİKAZE'
-                    : telemetry.mode === 'fly'
-                      ? 'FLY'
-                      : 'TRAINING'}{' '}
-              · {telemetry.flightMode} · {telemetry.mapName}
+              {modeLabel} · {!isJet && !isSiha ? `${telemetry.flightMode} · ` : ''}
+              {telemetry.mapName}
             </div>
             <h2 className="text-lg font-semibold tracking-tight text-white">
-              {isTargetDestroyed
-                ? telemetry.mode === 'siha' || telemetry.mode === 'kamikaze'
-                  ? 'Tüm Hedefler İmha Edildi'
-                  : 'Hedef İmha Edildi'
-                : isCrashed
-                  ? telemetry.mode === 'kamikaze' && telemetry.kamikaze?.missionOutcome === 'failed'
-                    ? 'Görev Başarısız — Drone Hakkı Bitti'
-                    : 'Sinyal Kaybı — Araç Düştü'
-                  : 'Duraklatıldı'}
+              Duraklatıldı
             </h2>
-            {isTargetDestroyed && (
-              <div className="font-mono text-[11px] tracking-[0.18em] text-zinc-400">
-                {telemetry.mode === 'siha' || telemetry.mode === 'kamikaze'
-                  ? 'MISSION COMPLETE // ALL TARGETS DESTROYED'
-                  : 'TARGET DESTROYED // IMPACT CONFIRMED'}
-              </div>
-            )}
-            {isCrashed && (
-              <div className="font-mono text-[11px] tracking-[0.18em] text-zinc-500">
-                {telemetry.mode === 'kamikaze' && telemetry.kamikaze?.missionOutcome === 'failed'
-                  ? 'MISSION FAILED // DRONES EXHAUSTED'
-                  : 'NO SIGNAL // MOTOR CUT'}
-              </div>
-            )}
           </div>
-          {isTargetDestroyed ? (
-            <Crosshair className="w-4 h-4 text-orange-400 mt-1" />
-          ) : isCrashed ? (
-            <AlertTriangle className="w-4 h-4 text-zinc-300 animate-pulse mt-1" />
-          ) : (
-            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-zinc-500 mt-1">
-              <Kbd>Esc</Kbd> devam
-            </span>
-          )}
+          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-zinc-500 mt-1">
+            <Kbd>Esc</Kbd> devam
+          </span>
         </div>
 
         {/* Body */}
-        {isTargetDestroyed ? (
-          telemetry.mode === 'siha' ? (
-            <div className="grid grid-cols-2 gap-2">
-              <StatCell
-                label="İmha Edilen"
-                value={`${telemetry.siha?.destroyedCount ?? 0} / ${telemetry.siha?.targetsTotal ?? 0}`}
-              />
-              <StatCell
-                label="Geçen Süre"
-                value={formatFlightTime(
-                  telemetry.siha?.lastDestroyTimeSec ?? telemetry.flightTimeSec
-                )}
-              />
-              <StatCell
-                label="Kalan Mühimmat"
-                value={`${telemetry.siha?.ammoRemaining ?? 0} / ${telemetry.siha?.ammoMax ?? 12}`}
-              />
-              <StatCell
-                label="Maks. İrtifa"
-                value={Math.max(
-                  flightStats.maxAltitudeM,
-                  telemetry.altitudeM
-                ).toFixed(1)}
-                unit="m"
-              />
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-2">
-              <StatCell
-                label="Çarpma Hızı"
-                value={String(
-                  Math.round(
-                    telemetry.kamikaze?.impactSpeedKmh ||
-                      flightStats.peakSpeedKmh ||
-                      telemetry.speedKmh
-                  )
-                )}
-                unit="KM/H"
-              />
-              <StatCell
-                label="Geçen Süre"
-                value={formatFlightTime(
-                  telemetry.kamikaze?.destroyTimeSec ?? telemetry.flightTimeSec
-                )}
-              />
-              <StatCell
-                label="İmha Edilen"
-                value={`${telemetry.kamikaze?.destroyedCount ?? 1} / ${telemetry.kamikaze?.targetCount ?? 1}`}
-              />
-              <StatCell
-                label="Kalan Drone"
-                value={`${telemetry.kamikaze?.dronesRemaining ?? 0} / ${telemetry.kamikaze?.dronesTotal ?? 0}`}
-              />
-            </div>
-          )
-        ) : isCrashed ? (
-          <div className="grid grid-cols-2 gap-2">
-            {telemetry.mode === 'kamikaze' && telemetry.kamikaze ? (
-              <>
-                <StatCell
-                  label="İmha Edilen"
-                  value={`${telemetry.kamikaze.destroyedCount} / ${telemetry.kamikaze.targetCount}`}
-                />
-                <StatCell
-                  label="Kalan Drone"
-                  value={`${telemetry.kamikaze.dronesRemaining} / ${telemetry.kamikaze.dronesTotal}`}
-                />
-                <StatCell
-                  label="Uçuş Süresi"
-                  value={formatFlightTime(telemetry.flightTimeSec)}
-                />
-                <StatCell
-                  label="Maks. Hız"
-                  value={String(
-                    Math.round(
-                      Math.max(flightStats.peakSpeedKmh, telemetry.speedKmh)
-                    )
-                  )}
-                  unit="KM/H"
-                />
-              </>
-            ) : (
-              <>
-                <StatCell
-                  label="Uçuş Süresi"
-                  value={formatFlightTime(telemetry.flightTimeSec)}
-                />
-                <StatCell
-                  label="Maks. Hız"
-                  value={String(
-                    Math.round(
-                      Math.max(flightStats.peakSpeedKmh, telemetry.speedKmh)
-                    )
-                  )}
-                  unit="KM/H"
-                />
-                <StatCell
-                  label="Maks. İrtifa"
-                  value={Math.max(
-                    flightStats.maxAltitudeM,
-                    telemetry.altitudeM
-                  ).toFixed(1)}
-                  unit="m"
-                />
-                <StatCell
-                  label="Son Sinyal"
-                  value={`${Math.max(0, Math.round(telemetry.signalPct))}%`}
-                  unit="RSSI"
-                />
-              </>
-            )}
+        <div className="space-y-3.5">
+          <div className="space-y-1.5">
+            <SectionLabel>Drone Profili</SectionLabel>
+            <DroneProfilePicker
+              layout="card"
+              value={settings.droneProfile}
+              onChange={(id) =>
+                onChangeSettings({ ...settings, droneProfile: id })
+              }
+            />
           </div>
-        ) : (
-          <div className="space-y-3.5">
-            <div className="space-y-1.5">
-              <SectionLabel>Drone Profili</SectionLabel>
-              <DroneProfilePicker
-                layout="card"
-                value={settings.droneProfile}
-                onChange={(id) =>
-                  onChangeSettings({ ...settings, droneProfile: id })
-                }
-              />
-            </div>
 
-            <div className="space-y-1.5">
-              <SectionLabel
-                right={
-                  <span className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-600">
-                    <Kbd>M</Kbd>
-                  </span>
-                }
-              >
-                Uçuş Modu
-              </SectionLabel>
-              <FlightModeSwitch
-                value={telemetry.flightMode}
-                onChange={handleFlightMode}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <SectionLabel>Zorluk</SectionLabel>
-              <Segmented
-                options={DIFFICULTY_OPTIONS.map((d) => ({
-                  id: d.id,
-                  label: d.label,
-                }))}
-                value={settings.difficulty ?? 'realistic'}
-                onChange={(id) =>
-                  onChangeSettings({ ...settings, difficulty: id })
-                }
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <SectionLabel
-                right={
-                  <span className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-600">
-                    <Kbd>L</Kbd>
-                  </span>
-                }
-              >
-                Atmosfer
-              </SectionLabel>
-              <Segmented
-                options={LIGHTING_OPTIONS}
-                value={settings.lightingPreset}
-                onChange={(id) =>
-                  onChangeSettings({ ...settings, lightingPreset: id })
-                }
-              />
-            </div>
+          <div className="space-y-1.5">
+            <SectionLabel
+              right={
+                <span className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-600">
+                  <Kbd>M</Kbd>
+                </span>
+              }
+            >
+              Uçuş Modu
+            </SectionLabel>
+            <FlightModeSwitch
+              value={telemetry.flightMode}
+              onChange={handleFlightMode}
+            />
           </div>
-        )}
+
+          <div className="space-y-1.5">
+            <SectionLabel>Zorluk</SectionLabel>
+            <Segmented
+              options={DIFFICULTY_OPTIONS.map((d) => ({
+                id: d.id,
+                label: d.label,
+              }))}
+              value={settings.difficulty ?? 'realistic'}
+              onChange={(id) =>
+                onChangeSettings({ ...settings, difficulty: id })
+              }
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <SectionLabel
+              right={
+                <span className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-600">
+                  <Kbd>L</Kbd>
+                </span>
+              }
+            >
+              Atmosfer
+            </SectionLabel>
+            <Segmented
+              options={LIGHTING_OPTIONS}
+              value={settings.lightingPreset}
+              onChange={(id) =>
+                onChangeSettings({ ...settings, lightingPreset: id })
+              }
+            />
+          </div>
+        </div>
 
         {/* Actions */}
         <div className="space-y-2.5 pt-1">
-          {!isEndScreen && (
-            <button
-              type="button"
-              onClick={onResume}
-              className="w-full py-3 px-4 rounded-xl bg-white text-zinc-950 font-semibold text-sm tracking-[0.14em] uppercase flex items-center justify-center gap-2 hover:bg-zinc-200 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
-            >
-              <Play className="w-4 h-4 fill-zinc-950" />
-              <span>Devam Et</span>
-            </button>
-          )}
-
-          <div
-            className={`grid gap-2 ${
-              isEndScreen ? 'grid-cols-2' : 'grid-cols-3'
-            }`}
+          <button
+            type="button"
+            onClick={onResume}
+            className="w-full py-3 px-4 rounded-xl bg-white text-zinc-950 font-semibold text-sm tracking-[0.14em] uppercase flex items-center justify-center gap-2 hover:bg-zinc-200 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
           >
+            <Play className="w-4 h-4 fill-zinc-950" />
+            <span>Devam Et</span>
+          </button>
+
+          <div className="grid gap-2 grid-cols-3">
             <button
               type="button"
               onClick={onRestart}
-              className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer ${
-                isEndScreen
-                  ? 'col-span-2 py-3 text-sm tracking-[0.14em] uppercase bg-white text-zinc-950 hover:bg-zinc-200'
-                  : 'bg-white/[0.05] text-white border border-white/10 hover:bg-white/12'
-              }`}
+              className="py-2.5 px-3 rounded-xl bg-white/[0.05] text-white border border-white/10 hover:bg-white/12 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>{isEndScreen ? 'Yeniden Başlat' : 'Yeniden'}</span>
+              <span>Yeniden</span>
               <span className="font-mono text-[10px] opacity-60">(R)</span>
             </button>
 
-            {!isEndScreen && (
-              <button
-                type="button"
-                onClick={() => setShowFullSettings(true)}
-                className="py-2.5 px-3 rounded-xl bg-white/[0.05] text-white border border-white/10 hover:bg-white/12 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>Ayarlar</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowFullSettings(true)}
+              className="py-2.5 px-3 rounded-xl bg-white/[0.05] text-white border border-white/10 hover:bg-white/12 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>Ayarlar</span>
+            </button>
 
             <button
               type="button"
               onClick={onReturnToMenu}
-              className={`py-2.5 px-3 rounded-xl bg-white/[0.05] text-zinc-300 border border-white/10 hover:bg-white/12 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer ${
-                isEndScreen ? 'col-span-2' : ''
-              }`}
+              className="py-2.5 px-3 rounded-xl bg-white/[0.05] text-zinc-300 border border-white/10 hover:bg-white/12 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
             >
               <Home className="w-3.5 h-3.5" />
               <span>Ana Menü</span>
