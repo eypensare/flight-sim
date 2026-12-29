@@ -1,0 +1,3209 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+
+import { loadMap as loadMapAsset } from './MapLoader';
+import { createDroneModel, type DroneModelHandle } from './DroneModelLoader';
+import { InputManager, type ControlInput } from './InputManager';
+import { AudioEngine } from './AudioEngine';
+import { PhysicsWorld } from './PhysicsWorld';
+import { DroneController } from './DroneController';
+import { FixedWingPhysics } from './FixedWingPhysics';
+import { BallisticsManager } from './BallisticsManager';
+import { ReplayManager, type InterpolatedReplayFrame } from './ReplayManager';
+import { KamikazeManager } from './KamikazeManager';
+import { patchWebmDuration } from './webmDurationFix';
+import {
+  exportReplayMp4Offline,
+  isWebCodecsMp4Supported,
+} from './ReplayMp4Exporter';
+import { renderHudToCanvas } from './ReplayHudRenderer';
+import {
+  AIRCRAFT_CATALOG,
+  REPLAY_EXPORT_PRESETS,
+  type AircraftAudioProfile,
+  type AircraftId,
+  type CameraMode,
+  type DifficultyMode,
+  type FlightMode,
+  type FpmTelemetry,
+  type FpvEngineCallbacks,
+  type GameMode,
+  type GamePhase,
+  type GameSettings,
+  type GimbalZoom,
+  type LightingPreset,
+  type MapBuildResult,
+  type MapSource,
+  type MapVisualSettings,
+  type PlatformCategory,
+  type ReplayExportFormat,
+  type ReplayExportQuality,
+  type TelemetryData,
+} from './types';
+
+const TELEMETRY_INTERVAL = 1 / 30; // ~30Hz telemetry updates to React
+const CAMERA_NEAR = 0.018; // Tight near plane so Prop-in-View arms/props never clip
+
+const CAMERA_ORDER: CameraMode[] = ['fpv', 'gopro', 'chase', 'los'];
+const FIXED_WING_CAMERA_ORDER: CameraMode[] = ['chase', 'fpv', 'los'];
+
+function getAudioProfileForAircraft(id: AircraftId): AircraftAudioProfile {
+  if (id === 'switchblade600') return 'kamikaze_pusher';
+  if (id === 'mq9_reaper') return 'turboprop';
+  if (id === 'f16c' || id === 'f22a' || id === 'a10c') return 'jet';
+  return 'quad';
+}
+
+const CAMERA_BANNERS: Record<CameraMode, string> = {
+  fpv: 'KAMERA: FPV',
+  gopro: 'KAMERA: GOPRO',
+  chase: 'KAMERA: 3. ŞAHIS',
+  los: 'KAMERA: YERDEN (LOS)',
+  gimbal: 'KAMERA: ALT GİMBAL',
+};
+
+const FIXED_WING_COCKPIT_OFFSETS: Partial<Record<AircraftId, [number, number, number]>> = {
+  f16c: [0, 0.04, -3.05],
+  f22a: [0, 0.02, -5.58],
+  a10c: [0, 1.08, -5.05],
+  mq9_reaper: [0, 0.08, -4.88],
+};
+
+const COCKPIT_OCCLUDER_NAME_RE = /pilot|helmet|headrest|head_rest|ejection_seat/i;
+
+const LIGHTING_ORDER: LightingPreset[] = ['daylight', 'sunset', 'overcast', 'night'];
+
+const LIGHTING_BANNERS: Record<LightingPreset, string> = {
+  daylight: 'IŞIK: GÜNDÜZ',
+  sunset: 'IŞIK: GÜN BATIMI',
+  overcast: 'IŞIK: BULUTLU',
+  night: 'IŞIK: GECE',
+};
+
+const ENV_INTENSITY_BY_PRESET: Record<LightingPreset, number> = {
+  daylight: 0.9,
+  overcast: 1.0,
+  sunset: 0.55,
+  night: 0.25,
+};
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function isSameMapSource(a: MapSource | null, b: MapSource | null): boolean {
+  if (!a || !b) return false;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'preset' && b.kind === 'preset') {
+    return a.id === b.id;
+  }
+  if (a.kind === 'custom' && b.kind === 'custom') {
+    return (
+      a.file === b.file &&
+      a.scale === b.scale &&
+      (a.spawnHeightOffset ?? 0) === (b.spawnHeightOffset ?? 0)
+    );
+  }
+  return false;
+}
+
+/**
+ * Lightweight FPV GoPro / analog camera barrel lens distortion + subtle optical vignette shader.
+ */
+const FpvLensShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uDistortion: { value: 0.085 },
+    uVignette: { value: 0.28 },
+    uFlir: { value: 0.0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uDistortion;
+    uniform float uVignette;
+    uniform float uFlir;
+    varying vec2 vUv;
+
+    void main() {
+      vec2 centered = vUv * 2.0 - 1.0;
+      float r2 = dot(centered, centered);
+      vec2 warped = centered * (1.0 + uDistortion * r2);
+      vec2 uv = (warped / (1.0 + uDistortion * 1.15)) * 0.5 + 0.5;
+
+      vec4 color = texture2D(tDiffuse, clamp(uv, 0.001, 0.999));
+
+      if (uFlir > 0.5) {
+        float lum = dot(color.rgb, vec3(0.299, 0.587, 0.114));
+        // White-hot tactical thermal curve with boosted contrast
+        float hot = smoothstep(0.06, 0.88, lum);
+        hot = pow(hot, 0.85);
+        float scan = 0.96 + 0.04 * sin(vUv.y * 920.0);
+        color.rgb = vec3(hot * 0.96, hot * 1.0, hot * 0.98) * scan;
+      }
+
+      float vig = smoothstep(1.38, 0.42, length(centered));
+      color.rgb *= mix(1.0 - uVignette, 1.0, vig);
+
+      gl_FragColor = color;
+    }
+  `,
+};
+
+export class FpvEngine {
+  private container: HTMLElement;
+  private settings: GameSettings;
+  private callbacks: FpvEngineCallbacks;
+
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private lensPass: ShaderPass | null = null;
+
+  // IBL Environment (PMREM)
+  private pmremGenerator: THREE.PMREMGenerator | null = null;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+
+  // 3D Drone Airframe Model
+  private droneModel: DroneModelHandle | null = null;
+  private cockpitOrigMeshVisible = new WeakMap<THREE.Object3D, boolean>();
+  private cockpitOrigMatState = new WeakMap<
+    THREE.Material,
+    { transparent: boolean; opacity: number; depthWrite: boolean }
+  >();
+
+  // FPV Night Headlight (SpotLight mounted on drone nose)
+  private headlight: THREE.SpotLight;
+  private headlightTarget: THREE.Object3D;
+  private headlightOn = false;
+
+  private currentMap: MapBuildResult | null = null;
+  private currentMapSource: MapSource | null = null;
+  private currentMapName = 'Gece Şehri';
+  private activeSpawnPoint: { x: number; y: number; z: number } = { x: 0, y: 12, z: 30 };
+  private statusBanner = '';
+  private statusBannerTimer = 0;
+
+  private physics: PhysicsWorld;
+  private controller: DroneController;
+  private fixedWing: FixedWingPhysics;
+  private ballistics: BallisticsManager;
+  private input: InputManager;
+  private audio: AudioEngine;
+  private replay: ReplayManager;
+  private kamikaze: KamikazeManager;
+
+  private phase: GamePhase = 'menu';
+  private mode: GameMode = 'fly';
+  private platformCategory: PlatformCategory = 'fpv';
+  private aircraftId: AircraftId = 'drone';
+  private isFixedWingActive = false;
+  private gimbalZoom: GimbalZoom = 1;
+  private gimbalYawOffset = 0;
+  private gimbalPitchDeg = -62;
+  private flirEnabled = false;
+  private laserEnabled = true;
+  private laserWorldPos = new THREE.Vector3();
+  private laserTargetDistM = 0;
+  private difficulty: DifficultyMode = 'realistic';
+  private cameraMode: CameraMode = 'fpv';
+  private preGimbalCameraMode: CameraMode = 'fpv';
+  private kamikazeHitPending = false;
+  private kamikazeHitDelayTimer = 0;
+  private kamikazeRespawnCamTimer = 0;
+  private kamikazePendingAction: 'respawn' | 'victory' | 'failed' | null = null;
+  private kamikazeImpactOrbitAngle = 0;
+  private kamikazeDronesTotal = 6;
+  private kamikazeDronesRemaining = 6;
+  private kamikazeMissionOutcome: 'in_progress' | 'victory' | 'failed' = 'in_progress';
+  private slowMoTimer = 0;
+  private replayCameraOverridden = false;
+  private replayExportCanvas: HTMLCanvasElement | null = null;
+  private replayExportCtx: CanvasRenderingContext2D | null = null;
+  private replayLastPlaybackTime = 0;
+  private rafId: number | null = null;
+  private lastFrameTime = 0;
+  private telemetryTimer = 0;
+  private menuOrbitAngle = 0;
+  private disposed = false;
+  private initialized = false;
+
+  // Dynamic camera feel state
+  private cameraShake = 0;
+  private dynPitchOffset = 0;
+  private dynRollOffset = 0;
+  private currentFov = 106;
+  private chaseCamPos = new THREE.Vector3();
+  private chaseCamQuat = new THREE.Quaternion();
+  private chaseInitialized = false;
+
+  // Latest replay interpolated frame when replay is active
+  private currentReplayFrame: InterpolatedReplayFrame | null = null;
+
+  // Replay MP4/WebM video export state
+  private replayExportActive = false;
+  private replayOfflineExporting = false;
+  private replayExportCancelled = false;
+  private replayExportQuality: ReplayExportQuality = '1080p60';
+  private replayExportFormat: ReplayExportFormat = 'mp4';
+  private replayExportElapsed = 0;
+  private replayExportDuration = 0;
+  private replayExportProgress = 0;
+  private replayExportRecorder: MediaRecorder | null = null;
+  private replayExportStream: MediaStream | null = null;
+  private replayExportVideoTrack: (MediaStreamTrack & { requestFrame?: () => void }) | null = null;
+  private replayExportChunks: Blob[] = [];
+  private replayExportError: string | undefined = undefined;
+  private replayExportPrevBloomEnabled = false;
+
+  // Reusable math objects
+  private camOffsetQuat = new THREE.Quaternion();
+  private camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private shakeOffset = new THREE.Vector3();
+  private anchorWorld = new THREE.Vector3();
+  private chaseDesiredPos = new THREE.Vector3();
+  private chaseLookTarget = new THREE.Vector3();
+  private chaseUp = new THREE.Vector3();
+  private chaseMatrix = new THREE.Matrix4();
+  private chaseTargetQuat = new THREE.Quaternion();
+  private losPos = new THREE.Vector3();
+  private headlightNoseOffset = new THREE.Vector3();
+  private headlightForward = new THREE.Vector3();
+  private fpmInvQuat = new THREE.Quaternion();
+  private fpmCamVel = new THREE.Vector3();
+  private fpmBodyVel = new THREE.Vector3();
+
+  private latestInput: ControlInput = {
+    throttle: 0.24,
+    yaw: 0,
+    pitch: 0,
+    roll: 0,
+    pointerLocked: false,
+    gamepadConnected: false,
+  };
+
+  private boundResize: () => void;
+
+  constructor(
+    container: HTMLElement,
+    initialSettings: GameSettings,
+    callbacks: FpvEngineCallbacks
+  ) {
+    this.container = container;
+    this.difficulty = initialSettings.difficulty === 'easy' ? 'easy' : 'realistic';
+    this.settings = { ...initialSettings, difficulty: this.difficulty };
+    this.callbacks = callbacks;
+    this.currentFov = clamp(this.settings.fov, 85, 120);
+
+    this.scene = new THREE.Scene();
+
+    const width = Math.max(container.clientWidth, window.innerWidth, 1);
+    const height = Math.max(container.clientHeight, window.innerHeight, 1);
+    const farDist = clamp(this.settings.drawDistance, 200, 1400);
+
+    this.camera = new THREE.PerspectiveCamera(this.currentFov, width / height, CAMERA_NEAR, farDist);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
+    });
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = clamp(this.settings.exposure ?? 1.15, 0.5, 2.2);
+    this.renderer.shadowMap.enabled = this.settings.shadowsEnabled;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(width, height);
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+
+    this.container.appendChild(this.renderer.domElement);
+
+    // Setup PMREM IBL Environment
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = this.pmremGenerator.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    this.scene.environment = this.envRenderTarget.texture;
+
+    // Setup FPV Night Headlight (SpotLight mounted on drone nose)
+    this.headlight = new THREE.SpotLight(0xe8f4ff, 65, 150, Math.PI / 4.8, 0.45, 1.35);
+    this.headlight.castShadow = false;
+    this.headlight.visible = false;
+    this.headlightTarget = new THREE.Object3D();
+    this.scene.add(this.headlight);
+    this.scene.add(this.headlightTarget);
+    this.headlight.target = this.headlightTarget;
+
+    this.physics = new PhysicsWorld();
+    this.controller = new DroneController(this.settings);
+    this.fixedWing = new FixedWingPhysics();
+    this.input = new InputManager(this.settings);
+    this.input.setHoverThrottle(this.controller.getHoverThrottle());
+    this.audio = new AudioEngine(this.settings);
+    this.replay = new ReplayManager();
+    this.kamikaze = new KamikazeManager(this.scene, this.physics);
+    this.ballistics = new BallisticsManager(this.scene, this.physics, this.kamikaze);
+
+    this.setupPostProcessing(width, height);
+    this.applyVisualSettings();
+
+    this.boundResize = this.handleResize.bind(this);
+  }
+
+  private getMapVisualSettings(): MapVisualSettings {
+    return {
+      quality: this.settings.quality,
+      shadowsEnabled: this.settings.shadowsEnabled,
+      fogDensity: clamp(this.settings.fogDensity, 0, 1),
+      drawDistance: clamp(this.settings.drawDistance, 200, 1400),
+      lightingPreset: this.settings.lightingPreset ?? 'daylight',
+      exposure: clamp(this.settings.exposure ?? 1.15, 0.5, 2.2),
+    };
+  }
+
+  private setupPostProcessing(width: number, height: number): void {
+    const composer = new EffectComposer(this.renderer);
+    const renderPass = new RenderPass(this.scene, this.camera);
+    composer.addPass(renderPass);
+
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.42,
+      0.38,
+      0.78
+    );
+    composer.addPass(bloomPass);
+
+    const lensPass = new ShaderPass(FpvLensShader);
+    composer.addPass(lensPass);
+
+    const outputPass = new OutputPass();
+    composer.addPass(outputPass);
+
+    this.composer = composer;
+    this.bloomPass = bloomPass;
+    this.lensPass = lensPass;
+  }
+
+  public async init(): Promise<void> {
+    if (this.initialized || this.disposed) return;
+
+    await this.physics.init({ x: 0, y: 12, z: 30 });
+    if (this.disposed) return;
+
+    // Create 3D Drone Model (auto-checks /models/drone.glb or builds procedural carbon 5" X-frame)
+    this.droneModel = await createDroneModel();
+    if (this.disposed) {
+      this.droneModel.dispose();
+      this.droneModel = null;
+      return;
+    }
+    this.droneModel.setCustomYawDeg(this.settings.customDroneYawDeg ?? 0);
+    this.droneModel.setEffectsScene(this.scene);
+    this.droneModel.root.visible = false;
+    this.scene.add(this.droneModel.root);
+
+    await this.loadMap({ kind: 'preset', id: 'military_valley' });
+    if (this.disposed) return;
+
+    this.physics.setCollisionCallback((impactSpeed, angleFactor) => {
+      // Isolate Jet & SİHA collisions strictly from DroneController (prevents analog static leak)
+      if (this.isFixedWingActive) {
+        if (this.phase !== 'playing' || this.replay.isActive()) return;
+        const strength = clamp((impactSpeed - 4) / 36, 0.12, 1);
+        this.cameraShake = Math.min(1.0, this.cameraShake + strength * 0.7);
+        this.audio.playImpact(strength * 0.85);
+        if (this.platformCategory === 'jet' && this.difficulty === 'realistic' && impactSpeed > 18) {
+          const pose = this.physics.getDronePose();
+          this.kamikaze.triggerExplosionVisual(pose.position.x, pose.position.y, pose.position.z, 1.25);
+          this.audio.playExplosionSound(1.1);
+          this.replay.recordExplosion(pose.position.x, pose.position.y, pose.position.z, 1.25);
+          this.audio.silenceAll();
+          this.controller.setMotorsArmed(false);
+          this.setPhase('crashed');
+          this.input.setPlaying(false);
+          this.input.exitPointerLock();
+          this.emitTelemetryNow();
+        }
+        return;
+      }
+
+      if (this.mode === 'kamikaze') {
+        if (this.phase !== 'playing' || this.replay.isActive() || this.kamikazeRespawnCamTimer > 0) return;
+        if (this.difficulty === 'easy') {
+          if (impactSpeed >= 1.8) {
+            const strength = clamp((impactSpeed - 1.5) / 22, 0.08, 1);
+            this.cameraShake = Math.min(1.0, this.cameraShake + strength * 0.55);
+            this.audio.playImpact(strength * 0.75);
+          }
+          return;
+        }
+        this.controller.handleCollision(impactSpeed, angleFactor);
+        return;
+      }
+
+      if (this.difficulty === 'easy') {
+        if (impactSpeed >= 1.8) {
+          const strength = clamp((impactSpeed - 1.5) / 22, 0.08, 1);
+          this.cameraShake = Math.min(1.0, this.cameraShake + strength * 0.55);
+          this.audio.playImpact(strength * 0.75);
+        }
+        return;
+      }
+      this.controller.handleCollision(impactSpeed, angleFactor);
+    });
+
+    this.controller.setCallbacks({
+      onImpact: (strength) => {
+        if (this.isFixedWingActive) return;
+        this.cameraShake = Math.min(1.0, this.cameraShake + strength * 0.85);
+        this.audio.playImpact(strength);
+        this.emitTelemetryNow();
+      },
+      onCrash: () => {
+        if (this.isFixedWingActive) return;
+        if (this.replay.isActive()) {
+          this.exitReplay();
+        }
+        if (this.mode === 'kamikaze' && this.kamikazeRespawnCamTimer <= 0) {
+          this.handleKamikazeCrash();
+          return;
+        }
+        this.audio.silenceAll();
+        this.setPhase('crashed');
+        this.input.setPlaying(false);
+        this.input.exitPointerLock();
+        this.emitTelemetryNow();
+      },
+    });
+
+    this.input.attach(this.renderer.domElement);
+    this.input.setCallbacks({
+      onRestart: () => {
+        if (
+          this.phase === 'playing' ||
+          this.phase === 'paused' ||
+          this.phase === 'crashed' ||
+          this.phase === 'target_destroyed'
+        ) {
+          this.restart();
+        }
+      },
+      onPause: () => {
+        if (this.phase === 'playing') {
+          // If Instant Replay is active, Esc exits replay back to live flight!
+          if (this.replay.isActive()) {
+            this.exitReplay();
+          } else {
+            this.pause();
+          }
+        } else if (this.phase === 'paused') {
+          this.resume();
+        }
+      },
+      onToggleFlightMode: () => {
+        if (this.phase === 'playing' && !this.replay.isActive()) {
+          this.toggleFlightMode();
+        }
+      },
+      onSaveSpawn: () => {
+        if (this.phase === 'playing' && !this.replay.isActive()) {
+          this.saveCurrentSpawn();
+        }
+      },
+      onCycleLighting: () => {
+        if (this.phase === 'playing') {
+          this.cycleLighting();
+        }
+      },
+      onToggleHeadlight: () => {
+        if (this.phase === 'playing') {
+          this.toggleHeadlight();
+        }
+      },
+      onCycleCamera: () => {
+        if (this.phase === 'playing') {
+          this.cycleCameraMode();
+        }
+      },
+      onAdjustCameraTilt: (deltaDeg) => {
+        if (this.phase === 'playing') {
+          this.adjustCameraTilt(deltaDeg);
+        }
+      },
+      onToggleReplay: () => {
+        if (this.phase === 'playing') {
+          this.toggleReplay();
+        }
+      },
+      onToggleReplayPause: () => {
+        if (this.phase === 'playing' && this.replay.isActive()) {
+          this.toggleReplayPause();
+        }
+      },
+      onToggleGimbal: () => {
+        if (
+          this.phase === 'playing' &&
+          (this.mode === 'siha' || this.aircraftId === 'mq9_reaper') &&
+          !this.replay.isActive()
+        ) {
+          this.toggleGimbalCamera();
+        }
+      },
+      onCycleGimbalZoom: () => {
+        if (this.phase === 'playing' && this.cameraMode === 'gimbal' && !this.replay.isActive()) {
+          this.cycleGimbalZoom();
+        }
+      },
+      onToggleFlir: () => {
+        if (
+          this.phase === 'playing' &&
+          (this.mode === 'siha' || this.aircraftId === 'mq9_reaper') &&
+          !this.replay.isActive()
+        ) {
+          this.toggleFlir();
+        }
+      },
+      onToggleLoiter: () => {
+        if (
+          this.phase === 'playing' &&
+          this.aircraftId === 'mq9_reaper' &&
+          !this.replay.isActive()
+        ) {
+          this.toggleLoiter();
+        }
+      },
+      onToggleLaser: () => {
+        if (
+          this.phase === 'playing' &&
+          (this.mode === 'siha' || this.aircraftId === 'mq9_reaper') &&
+          !this.replay.isActive()
+        ) {
+          this.toggleLaser();
+        }
+      },
+      onCycleWeapon: () => {
+        if (this.phase === 'playing' && this.isFixedWingActive && !this.replay.isActive()) {
+          const spec = this.ballistics.selectWeapon('next');
+          if (spec) {
+            this.statusBanner = `SİLAH: ${spec.label.toUpperCase()}`;
+            this.statusBannerTimer = 1.6;
+            this.emitTelemetryNow();
+          }
+        }
+      },
+      onSelectWeaponSlot: (idx: number) => {
+        if (this.phase === 'playing' && this.isFixedWingActive && !this.replay.isActive()) {
+          const spec = this.ballistics.selectWeapon(idx);
+          if (spec) {
+            this.statusBanner = `SİLAH: ${spec.label.toUpperCase()}`;
+            this.statusBannerTimer = 1.6;
+            this.emitTelemetryNow();
+          }
+        }
+      },
+      onDropBomb: () => {
+        if (this.phase === 'playing' && !this.replay.isActive()) {
+          if (this.isFixedWingActive) {
+            this.fireAircraftWeapon(false);
+          } else if (this.mode === 'siha') {
+            this.dropSihaBomb();
+          }
+        }
+      },
+      onPointerLockChange: () => {
+        this.emitTelemetryNow();
+      },
+      onUserGesture: () => {
+        this.audio.unlock();
+      },
+    });
+
+    window.addEventListener('resize', this.boundResize);
+
+    this.initialized = true;
+    this.lastFrameTime = performance.now();
+    this.emitTelemetryNow();
+    this.startLoop();
+  }
+
+  public async loadMap(source: MapSource): Promise<void> {
+    if (this.disposed) return;
+
+    const statusText =
+      source.kind === 'custom'
+        ? `${source.name} yükleniyor...`
+        : 'Harita yükleniyor...';
+    this.callbacks.onMapLoadingChange?.(true, statusText);
+
+    try {
+      const visual = this.getMapVisualSettings();
+      const nextMap = await loadMapAsset(this.scene, source, visual);
+
+      if (this.disposed) {
+        nextMap.dispose();
+        return;
+      }
+
+      if (this.currentMap) {
+        this.currentMap.dispose();
+      }
+
+      this.currentMap = nextMap;
+      this.currentMapSource = source;
+      this.currentMapName = nextMap.name;
+      this.activeSpawnPoint = { ...nextMap.spawnPoint };
+      this.statusBannerTimer = 0;
+
+      nextMap.setVisualSettings(visual);
+
+      this.physics.loadMapColliders(nextMap.boxColliders, nextMap.trimeshColliders);
+      this.physics.resetDrone(this.activeSpawnPoint, 0);
+      this.replay.reset();
+      this.currentReplayFrame = null;
+      this.chaseInitialized = false;
+
+      this.emitTelemetryNow();
+    } finally {
+      this.callbacks.onMapLoadingChange?.(false);
+    }
+  }
+
+  public setDifficulty(mode: DifficultyMode): void {
+    this.difficulty = mode === 'easy' ? 'easy' : 'realistic';
+    this.settings = { ...this.settings, difficulty: this.difficulty };
+    this.applyModePhysics(this.mode);
+    this.emitTelemetryNow();
+  }
+
+  public getDifficulty(): DifficultyMode {
+    return this.difficulty;
+  }
+
+  private teardownActiveSession(): void {
+    if (this.replayExportActive) {
+      this.finishReplayExport(true);
+    }
+    if (this.replay.isActive()) {
+      this.replay.exitReplay();
+    }
+    this.replay.reset();
+    this.currentReplayFrame = null;
+    this.replayCameraOverridden = false;
+    this.replayLastPlaybackTime = 0;
+
+    this.audio.silenceAll();
+    this.ballistics.clear();
+    this.kamikaze.clear();
+    this.droneModel?.clearTrails();
+
+    // Restore any cockpit mesh/material transparency overrides before swapping aircraft models
+    const prevFixedWing = this.isFixedWingActive;
+    this.isFixedWingActive = false;
+    this.cameraMode = 'chase';
+    this.updateCockpitMeshVisibility();
+    this.isFixedWingActive = prevFixedWing;
+
+    this.fixedWing.resetState();
+    this.kamikazeHitPending = false;
+    this.kamikazeHitDelayTimer = 0;
+    this.kamikazeRespawnCamTimer = 0;
+    this.kamikazePendingAction = null;
+    this.kamikazeMissionOutcome = 'in_progress';
+    this.slowMoTimer = 0;
+
+    this.gimbalZoom = 1;
+    this.gimbalYawOffset = 0;
+    this.gimbalPitchDeg = -62;
+    this.flirEnabled = false;
+    this.laserEnabled = true;
+    this.laserTargetDistM = 0;
+    this.headlightOn = false;
+    this.headlight.visible = false;
+
+    this.cameraShake = 0;
+    this.dynPitchOffset = 0;
+    this.dynRollOffset = 0;
+    this.chaseInitialized = false;
+    this.statusBannerTimer = 0;
+
+    this.input.setReplayActive(false);
+    this.input.reset();
+  }
+
+  private handleKamikazeCrash(): void {
+    const pose = this.physics.getDronePose();
+    this.kamikazeDronesRemaining = Math.max(0, this.kamikazeDronesRemaining - 1);
+    this.kamikaze.triggerExplosionVisual(pose.position.x, pose.position.y, pose.position.z, 1.0);
+    this.replay.recordExplosion(pose.position.x, pose.position.y, pose.position.z, 1.0);
+    this.audio.playExplosionSound(0.95);
+    this.cameraShake = 1.3;
+    this.controller.setMotorsArmed(false);
+    if (this.droneModel) {
+      this.droneModel.root.visible = false;
+    }
+
+    const targetsLeft = this.kamikaze.getRemainingTargetCount();
+    this.kamikazeImpactOrbitAngle = Math.atan2(
+      this.camera.position.x - pose.position.x,
+      this.camera.position.z - pose.position.z
+    );
+    this.kamikazeRespawnCamTimer = 1.6;
+    if (this.kamikazeDronesRemaining > 0 && targetsLeft > 0) {
+      this.kamikazePendingAction = 'respawn';
+      this.kamikazeMissionOutcome = 'in_progress';
+      this.statusBanner = `DRONE KAYBI · ${this.kamikazeDronesRemaining}/${this.kamikazeDronesTotal} KALDI`;
+    } else {
+      this.kamikazePendingAction = 'failed';
+      this.kamikazeMissionOutcome = 'failed';
+      this.statusBanner = 'GÖREV BAŞARISIZ · DRONE HAKKI BİTTİ';
+    }
+    this.statusBannerTimer = 1.8;
+    this.emitTelemetryNow();
+  }
+
+  private respawnKamikazeDrone(): void {
+    const restit = this.difficulty === 'easy' ? 0.72 : 0.16;
+    const frict = this.difficulty === 'easy' ? 0.2 : 0.55;
+    this.physics.resetBodyFull(this.activeSpawnPoint, 0, {
+      gravityY: -16.2,
+      linearDamping: 0.0,
+      angularDamping: 0.35,
+      restitution: restit,
+      friction: frict,
+    });
+    this.kamikaze.resetPrevDronePos();
+    this.controller.respawnPreservingTime();
+    this.input.configureForPlatform(
+      'kamikaze',
+      false,
+      this.controller.getHoverThrottle(),
+      this.controller.getHoverThrottle()
+    );
+    this.cameraShake = 0;
+    this.dynPitchOffset = 0;
+    this.dynRollOffset = 0;
+    this.chaseInitialized = false;
+    if (this.droneModel) {
+      this.droneModel.root.visible = true;
+      const pose = this.physics.getDronePose();
+      this.droneModel.root.position.copy(pose.position);
+      this.droneModel.root.quaternion.copy(pose.quaternion);
+    }
+    this.statusBanner = `YENİ DRONE · ${this.kamikazeDronesRemaining}/${this.kamikazeDronesTotal}`;
+    this.statusBannerTimer = 1.8;
+    this.emitTelemetryNow();
+  }
+
+  public async startGame(
+    mode: GameMode,
+    mapSource?: MapSource,
+    difficultyOrFlightMode?: DifficultyMode | FlightMode,
+    initialFlightMode?: FlightMode,
+    requestedAircraftId?: AircraftId
+  ): Promise<void> {
+    if (!this.initialized || this.disposed) return;
+
+    this.audio.unlock();
+    this.teardownActiveSession();
+
+    if (difficultyOrFlightMode === 'easy' || difficultyOrFlightMode === 'realistic') {
+      this.difficulty = difficultyOrFlightMode;
+      this.settings = { ...this.settings, difficulty: this.difficulty };
+    }
+    const resolvedFlightMode: FlightMode | undefined =
+      difficultyOrFlightMode === 'ACRO' || difficultyOrFlightMode === 'ANGLE'
+        ? difficultyOrFlightMode
+        : initialFlightMode;
+
+    if (mapSource && !isSameMapSource(this.currentMapSource, mapSource)) {
+      await this.loadMap(mapSource);
+      if (this.disposed) return;
+    }
+
+    if (!this.currentMap) return;
+
+    const resolvedAircraftId: AircraftId =
+      requestedAircraftId ??
+      (mode === 'kamikaze'
+        ? 'switchblade600'
+        : mode === 'siha'
+          ? 'mq9_reaper'
+          : mode === 'jet'
+            ? 'f16c'
+            : 'drone');
+
+    this.aircraftId = resolvedAircraftId;
+    const entry = AIRCRAFT_CATALOG[resolvedAircraftId];
+    this.platformCategory = entry.category;
+    this.isFixedWingActive = entry.isFixedWing;
+    this.mode = mode;
+
+    // Immediately switch isolated audio bus for this platform
+    this.audio.configureProfile(getAudioProfileForAircraft(resolvedAircraftId), resolvedAircraftId);
+
+    if (this.droneModel && !this.droneModel.isCustomModel) {
+      await this.droneModel.loadAircraft(resolvedAircraftId);
+      if (this.disposed) return;
+      this.droneModel.clearTrails();
+    }
+
+    this.applyModePhysics(mode);
+
+    const hasGroundTargets =
+      mode === 'kamikaze' || mode === 'siha' || mode === 'jet' || this.isFixedWingActive;
+
+    if (hasGroundTargets) {
+      this.kamikaze.spawnTargets(
+        this.activeSpawnPoint,
+        this.currentMap.boxColliders,
+        this.droneModel ? [this.droneModel.root] : [],
+        mode === 'siha' || mode === 'jet' || this.isFixedWingActive,
+        this.currentMap.targetZones ?? []
+      );
+    } else {
+      this.kamikaze.clear();
+    }
+
+    if (mode === 'kamikaze') {
+      const targetTotal = Math.max(1, this.kamikaze.getTargetCount());
+      this.kamikazeDronesTotal = targetTotal + 2;
+      this.kamikazeDronesRemaining = this.kamikazeDronesTotal;
+      this.kamikazeMissionOutcome = 'in_progress';
+    } else {
+      this.kamikazeDronesTotal = 0;
+      this.kamikazeDronesRemaining = 0;
+      this.kamikazeMissionOutcome = 'in_progress';
+    }
+
+    // Platform-appropriate default camera
+    this.cameraMode = this.isFixedWingActive ? 'chase' : 'fpv';
+    this.preGimbalCameraMode = this.cameraMode;
+    this.updateLensPassForCamera();
+
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    this.controller.reset(mode, resolvedFlightMode);
+
+    if (this.isFixedWingActive) {
+      const fwSpec = this.fixedWing.configure(resolvedAircraftId);
+      this.ballistics.configureForAircraft(resolvedAircraftId);
+      this.input.configureForPlatform(
+        this.platformCategory,
+        true,
+        this.fixedWing.getThrottle(),
+        this.controller.getHoverThrottle()
+      );
+
+      const spawnPos = {
+        x: this.activeSpawnPoint.x,
+        y: Math.max(this.activeSpawnPoint.y + fwSpec.spawnAltitudeM, fwSpec.spawnAltitudeM),
+        z: this.activeSpawnPoint.z + 220,
+      };
+      this.physics.resetBodyFull(spawnPos, 0, {
+        gravityY: -9.81,
+        linearDamping: 0.0,
+        angularDamping: 0.35,
+        restitution: 0.25,
+        friction: 0.45,
+        initialLinvel: { x: 0, y: 0, z: -fwSpec.cruiseSpeedMs },
+      });
+    } else {
+      this.ballistics.clear();
+      this.input.configureForPlatform(
+        this.platformCategory,
+        false,
+        this.controller.getHoverThrottle(),
+        this.controller.getHoverThrottle()
+      );
+      const restit = this.difficulty === 'easy' || mode === 'training' ? 0.72 : 0.16;
+      const frict = this.difficulty === 'easy' || mode === 'training' ? 0.2 : 0.55;
+      const spawnPos =
+        mode === 'siha'
+          ? {
+              x: this.activeSpawnPoint.x,
+              y: Math.max(this.activeSpawnPoint.y + 24, 34),
+              z: this.activeSpawnPoint.z,
+            }
+          : this.activeSpawnPoint;
+      this.physics.resetBodyFull(spawnPos, 0, {
+        gravityY: -16.2,
+        linearDamping: 0.0,
+        angularDamping: 0.35,
+        restitution: restit,
+        friction: frict,
+      });
+      this.kamikaze.resetPrevDronePos();
+    }
+
+    this.currentFov = clamp(this.settings.fov, 85, 120);
+    this.camera.fov = this.currentFov;
+    this.camera.updateProjectionMatrix();
+
+    if (this.droneModel) {
+      this.droneModel.root.visible = true;
+      const pose = this.physics.getDronePose();
+      this.droneModel.root.position.copy(pose.position);
+      this.droneModel.root.quaternion.copy(pose.quaternion);
+    }
+    this.updateCockpitMeshVisibility();
+
+    this.headlight.visible = this.headlightOn;
+
+    this.setPhase('playing');
+    this.input.setPlaying(true);
+    this.input.requestPointerLock();
+    this.emitTelemetryNow();
+  }
+
+  public toggleFlightMode(): FlightMode {
+    const next = this.controller.toggleFlightMode();
+    this.emitTelemetryNow();
+    return next;
+  }
+
+  public cycleCameraMode(): CameraMode {
+    const order = this.isFixedWingActive ? FIXED_WING_CAMERA_ORDER : CAMERA_ORDER;
+    const baseMode = this.cameraMode === 'gimbal' ? this.preGimbalCameraMode : this.cameraMode;
+    const idx = order.indexOf(baseMode);
+    const next = order[(idx >= 0 ? idx + 1 : 0) % order.length];
+    this.cameraMode = next;
+    if (this.replay.isActive()) {
+      this.replayCameraOverridden = true;
+    }
+    if (next === 'chase') {
+      this.chaseInitialized = false;
+    }
+    this.updateLensPassForCamera();
+    this.updateCockpitMeshVisibility();
+
+    const activePose = this.getActiveRenderPose();
+    this.updateActiveCamera(0.016, activePose.position, activePose.quaternion, activePose.speedKmh);
+
+    this.statusBanner =
+      this.isFixedWingActive && next === 'fpv' ? 'KAMERA: KOKPİT' : CAMERA_BANNERS[next];
+    this.statusBannerTimer = 2.0;
+    this.emitTelemetryNow();
+    return next;
+  }
+
+  public toggleGimbalCamera(): CameraMode {
+    if (this.cameraMode === 'gimbal') {
+      this.cameraMode = this.preGimbalCameraMode;
+    } else {
+      this.preGimbalCameraMode = this.cameraMode;
+      this.cameraMode = 'gimbal';
+    }
+    this.updateLensPassForCamera();
+    this.updateCockpitMeshVisibility();
+
+    const activePose = this.getActiveRenderPose();
+    this.updateActiveCamera(0.016, activePose.position, activePose.quaternion, activePose.speedKmh);
+
+    this.statusBanner = CAMERA_BANNERS[this.cameraMode];
+    this.statusBannerTimer = 1.8;
+    this.emitTelemetryNow();
+    return this.cameraMode;
+  }
+
+  public cycleGimbalZoom(): GimbalZoom {
+    this.gimbalZoom = this.gimbalZoom === 1 ? 4 : this.gimbalZoom === 4 ? 8 : 1;
+    this.statusBanner = `GİMBAL ZOOM: ${this.gimbalZoom}X`;
+    this.statusBannerTimer = 1.4;
+    this.emitTelemetryNow();
+    return this.gimbalZoom;
+  }
+
+  public toggleFlir(): boolean {
+    this.flirEnabled = !this.flirEnabled;
+    this.updateLensPassForCamera();
+    this.statusBanner = this.flirEnabled ? 'SENSÖR: FLIR TERMAL' : 'SENSÖR: EO OPTİK';
+    this.statusBannerTimer = 1.6;
+    this.emitTelemetryNow();
+    return this.flirEnabled;
+  }
+
+  public toggleLaser(): boolean {
+    this.laserEnabled = !this.laserEnabled;
+    this.statusBanner = this.laserEnabled ? 'LAZER: AKTİF' : 'LAZER: KAPALI';
+    this.statusBannerTimer = 1.4;
+    this.emitTelemetryNow();
+    return this.laserEnabled;
+  }
+
+  public toggleLoiter(): void {
+    const pose = this.physics.getDronePose();
+    const targets = this.kamikaze.getLivingTargets();
+    const targetPos = targets.length > 0 ? targets[0].position : undefined;
+    const next = this.fixedWing.toggleLoiter(pose.position, targetPos);
+    this.statusBanner = next === 'LOITER' ? 'OTOPİLOT: LOITER YÖRÜNGE' : 'OTOPİLOT: CRUISE MANUEL';
+    this.statusBannerTimer = 2.0;
+    this.emitTelemetryNow();
+  }
+
+  public fireAircraftWeapon(continuousGunOnly: boolean): void {
+    if (!this.isFixedWingActive || this.phase !== 'playing') return;
+    const pose = this.physics.getDronePose();
+    const fired = this.ballistics.fire(
+      pose.position,
+      pose.quaternion,
+      pose.linvel,
+      continuousGunOnly
+    );
+    if (fired) {
+      this.replay.recordProjectileFire(
+        fired.spec.id,
+        fired.spawnPos,
+        fired.initVel,
+        fired.targetPoint
+      );
+      if (fired.spec.kind === 'gun') {
+        this.audio.playGunshot(fired.spec.id === 'gun_30mm' ? '30mm' : '20mm');
+      } else if (fired.spec.kind === 'missile') {
+        this.audio.playMissileLaunch();
+        this.statusBanner = `${fired.spec.label.toUpperCase()} ATEŞLENDİ`;
+        this.statusBannerTimer = 1.4;
+        this.emitTelemetryNow();
+      } else {
+        this.statusBanner = `${fired.spec.label.toUpperCase()} BIRAKILDI`;
+        this.statusBannerTimer = 1.4;
+        this.audio.playImpact(0.28);
+        this.emitTelemetryNow();
+      }
+    }
+  }
+
+  public dropSihaBomb(): void {
+    if (this.mode !== 'siha' || this.phase !== 'playing' || this.kamikazeHitPending) return;
+    const pose = this.physics.getDronePose();
+    const drop = this.kamikaze.dropBomb(pose.position, pose.linvel);
+    if (drop) {
+      this.replay.recordBombDrop(drop.x, drop.y, drop.z, drop.vx, drop.vy, drop.vz);
+      this.statusBanner = 'MÜHİMMAT BIRAKILDI';
+      this.statusBannerTimer = 1.2;
+      this.emitTelemetryNow();
+    }
+  }
+
+  public adjustCameraTilt(deltaDeg: number): number {
+    const nextTilt = clamp(Math.round(this.settings.cameraTiltDeg + deltaDeg), 0, 60);
+    this.settings = { ...this.settings, cameraTiltDeg: nextTilt };
+    this.callbacks.onSettingsChange?.({ cameraTiltDeg: nextTilt });
+
+    if (this.phase === 'playing') {
+      const activePose = this.getActiveRenderPose();
+      this.updateActiveCamera(0.016, activePose.position, activePose.quaternion, activePose.speedKmh);
+    }
+
+    this.statusBanner = `KAMERA AÇISI: ${nextTilt}°`;
+    this.statusBannerTimer = 2.0;
+    this.emitTelemetryNow();
+    return nextTilt;
+  }
+
+  public toggleReplay(): void {
+    if (this.phase !== 'playing') return;
+
+    if (this.replay.isActive()) {
+      this.exitReplay();
+      return;
+    }
+
+    if (!this.replay.startReplay()) {
+      this.statusBanner = 'TEKRAR VERİSİ YOK';
+      this.statusBannerTimer = 1.5;
+      this.emitTelemetryNow();
+      return;
+    }
+
+    this.input.setReplayActive(true);
+    this.input.exitPointerLock();
+    this.replayCameraOverridden = false;
+    this.replayLastPlaybackTime = 0;
+    this.kamikaze.setLiveBombsVisible(false);
+    this.kamikaze.clearReplayBombs();
+    this.kamikaze.resetExplosionPool();
+    this.ballistics.setLiveProjectilesVisible(false);
+    this.ballistics.clearReplayProjectiles();
+    this.droneModel?.clearTrails();
+    this.currentReplayFrame = this.replay.sampleAtCurrentTime();
+    this.chaseInitialized = false;
+
+    if (this.currentReplayFrame) {
+      this.syncDroneAndCameraFromFrame(
+        this.currentReplayFrame,
+        0.016,
+        this.replay.getPlaybackTimeSec()
+      );
+    }
+
+    this.statusBanner = 'ANLIK TEKRAR';
+    this.statusBannerTimer = 1.8;
+    this.emitTelemetryNow();
+  }
+
+  public toggleReplayPause(): void {
+    if (!this.replay.isActive()) return;
+    this.replay.togglePause();
+    this.emitTelemetryNow();
+  }
+
+  public exitReplay(): void {
+    if (!this.replay.isActive()) return;
+    if (this.replayExportActive) {
+      this.cancelReplayExport();
+    }
+    this.replay.exitReplay();
+    this.currentReplayFrame = null;
+    this.replayCameraOverridden = false;
+    this.input.setReplayActive(false);
+    this.chaseInitialized = false;
+
+    const pose = this.physics.getDronePose();
+    if (this.mode === 'kamikaze' || this.mode === 'siha' || this.mode === 'jet' || this.isFixedWingActive) {
+      this.kamikaze.restoreLiveTargets();
+    }
+    this.ballistics.clearReplayProjectiles();
+    this.ballistics.setLiveProjectilesVisible(true);
+    this.droneModel?.clearTrails();
+    if (this.mode === 'siha' && !this.isFixedWingActive) {
+      this.kamikaze.updateCcipMarker(pose.position, pose.linvel, true);
+    }
+
+    // Immediately restore drone model & camera to live physics pose
+    if (this.droneModel) {
+      this.droneModel.root.visible = this.cameraMode !== 'gimbal';
+      this.droneModel.root.position.copy(pose.position);
+      this.droneModel.root.quaternion.copy(pose.quaternion);
+    }
+    this.updateCockpitMeshVisibility();
+    this.updateActiveCamera(0.016, pose.position, pose.quaternion, pose.linvel.length() * 3.6);
+
+    this.statusBanner = 'CANLI UÇUŞ';
+    this.statusBannerTimer = 1.5;
+    this.emitTelemetryNow();
+  }
+
+  public seekReplay(progress01: number): void {
+    if (!this.replay.isActive() || this.replayExportActive) return;
+    this.replay.seek(progress01);
+    this.replayCameraOverridden = false;
+    this.replayLastPlaybackTime = this.replay.getPlaybackTimeSec();
+    this.kamikaze.clearReplayBombs();
+    this.kamikaze.resetExplosionPool();
+    this.ballistics.clearReplayProjectiles();
+    this.droneModel?.clearTrails();
+    this.currentReplayFrame = this.replay.sampleAtCurrentTime();
+    if (this.currentReplayFrame) {
+      this.syncDroneAndCameraFromFrame(
+        this.currentReplayFrame,
+        0.016,
+        this.replay.getPlaybackTimeSec()
+      );
+    }
+    this.emitTelemetryNow();
+  }
+
+  public startReplayExport(
+    quality: ReplayExportQuality,
+    requestedFormat: ReplayExportFormat = 'mp4'
+  ): void {
+    if (!this.replay.isActive() || this.replayExportActive) return;
+
+    this.replayExportError = undefined;
+    this.replayExportQuality = quality;
+    this.replayExportProgress = 0;
+
+    const preset =
+      REPLAY_EXPORT_PRESETS.find((p) => p.id === quality) ??
+      REPLAY_EXPORT_PRESETS[1];
+
+    const state = this.replay.getState();
+    const duration = Math.max(0.25, state.durationSec);
+
+    // Path A: True Zero-Drop Frame-by-Frame Offline MP4 Export via WebCodecs + mp4-muxer
+    if (requestedFormat === 'mp4' && isWebCodecsMp4Supported()) {
+      void this.runOfflineMp4Export(preset, duration);
+      return;
+    }
+
+    // Path B: Real-time MediaRecorder Export (WebM with EBML duration fix, or MP4 fallback) + Game Audio
+    this.startMediaRecorderExport(preset, duration, requestedFormat);
+  }
+
+  private setupExportCompositeCanvas(width: number, height: number): HTMLCanvasElement {
+    const w = width & ~1;
+    const h = height & ~1;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    this.replayExportCanvas = canvas;
+    this.replayExportCtx = canvas.getContext('2d');
+    return canvas;
+  }
+
+  private compositeExportFrame(frame: InterpolatedReplayFrame, replayTimeSec: number): void {
+    if (!this.replayExportCanvas || !this.replayExportCtx) return;
+    const w = this.replayExportCanvas.width;
+    const h = this.replayExportCanvas.height;
+    this.replayExportCtx.drawImage(this.renderer.domElement, 0, 0, w, h);
+    const tel = this.buildReplayTelemetry(frame, replayTimeSec);
+    renderHudToCanvas(this.replayExportCtx, w, h, tel);
+  }
+
+  private async runOfflineMp4Export(
+    preset: (typeof REPLAY_EXPORT_PRESETS)[number],
+    duration: number
+  ): Promise<void> {
+    this.replayExportActive = true;
+    this.replayOfflineExporting = true;
+    this.replayExportCancelled = false;
+    this.replayExportFormat = 'mp4';
+    this.replayExportElapsed = 0;
+    this.replayExportDuration = duration;
+    this.replayExportProgress = 0;
+
+    if (this.bloomPass) {
+      this.replayExportPrevBloomEnabled = this.bloomPass.enabled;
+      this.bloomPass.enabled = false;
+    }
+    const exportW = preset.width & ~1;
+    const exportH = preset.height & ~1;
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(exportW, exportH, false);
+    this.camera.aspect = exportW / exportH;
+    this.camera.updateProjectionMatrix();
+    this.composer?.setPixelRatio(1);
+    this.composer?.setSize(exportW, exportH);
+    const compositeCanvas = this.setupExportCompositeCanvas(exportW, exportH);
+
+    this.audio.silenceAll();
+
+    this.kamikaze.clearReplayBombs();
+    this.kamikaze.resetExplosionPool();
+    this.ballistics.clearReplayProjectiles();
+    this.droneModel?.clearTrails();
+    this.chaseInitialized = false;
+    const explosions = this.replay.getAllExplosionEventsNormalized();
+    const bombDrops = this.replay.getAllBombDropEventsNormalized();
+    const projEvents = this.replay.getAllProjectileFireEventsNormalized();
+    const gunshots = projEvents
+      .filter((p) => p.weaponId === 'gun_20mm' || p.weaponId === 'gun_30mm')
+      .map((p) => ({ time: p.time, caliber: (p.weaponId === 'gun_30mm' ? '30mm' : '20mm') as '20mm' | '30mm' }));
+    const missileLaunches = projEvents
+      .filter((p) => p.weaponId === 'hellfire' || p.weaponId === 'maverick')
+      .map((p) => ({ time: p.time }));
+    let prevEventT = -0.0001;
+
+    this.statusBanner = `MP4 İŞLENİYOR · ${preset.id.toUpperCase()}`;
+    this.statusBannerTimer = 2.4;
+    this.emitTelemetryNow();
+
+    try {
+      const blob = await exportReplayMp4Offline({
+        canvas: compositeCanvas,
+        preset,
+        durationSec: duration,
+        droneProfile: this.settings.droneProfile,
+        audioProfile: getAudioProfileForAircraft(this.aircraftId),
+        aircraftId: this.aircraftId,
+        explosions,
+        gunshots,
+        missileLaunches,
+        audioEngine: this.audio,
+        sampleAudioTimeline: (stepSec) => {
+          const out: Array<{
+            timeSec: number;
+            throttle: number;
+            speedKmh: number;
+            motorsArmed: boolean;
+            afterburner: number;
+          }> = [];
+          for (let t = 0; t <= duration; t += stepSec) {
+            const f = this.replay.sampleAtTime(t);
+            if (f) {
+              out.push({
+                timeSec: t,
+                throttle: f.throttle,
+                speedKmh: f.speedKmh,
+                motorsArmed: f.motorsArmed,
+                afterburner: f.afterburner,
+              });
+            }
+          }
+          return out;
+        },
+        renderFrameAt: (timeSec, fixedDt, stepExplosions) => {
+          for (const bd of bombDrops) {
+            if (bd.time > prevEventT && bd.time <= timeSec) {
+              this.kamikaze.triggerReplayBombVisual(bd.x, bd.y, bd.z, bd.vx, bd.vy, bd.vz);
+            }
+          }
+          for (const pe of projEvents) {
+            if (pe.time > prevEventT && pe.time <= timeSec) {
+              this.ballistics.triggerReplayProjectile(pe);
+            }
+          }
+          prevEventT = timeSec;
+
+          for (const ev of stepExplosions) {
+            this.kamikaze.triggerExplosionVisual(ev.x, ev.y, ev.z, ev.scale);
+          }
+
+          const frame = this.replay.sampleAtTime(timeSec);
+          if (frame) {
+            this.currentReplayFrame = frame;
+            this.syncDroneAndCameraFromFrame(frame, fixedDt, timeSec);
+          }
+
+          this.kamikaze.updateVisuals(fixedDt, true);
+          this.ballistics.updateReplayProjectiles(fixedDt);
+          this.currentMap?.update(fixedDt, this.getActiveRenderPose().position);
+          this.render();
+          if (frame) {
+            this.compositeExportFrame(frame, timeSec);
+          }
+        },
+        onProgress: (p) => {
+          this.replayExportProgress = p;
+          this.replayExportElapsed = p * duration;
+          if (!this.disposed) {
+            this.emitTelemetryNow();
+          }
+        },
+        isCancelled: () => this.replayExportCancelled || this.disposed,
+      });
+
+      this.replayOfflineExporting = false;
+      this.replayExportActive = false;
+      this.replayExportProgress = 0;
+      this.restoreRendererAfterExport();
+
+      if (blob && !this.replayExportCancelled && !this.disposed) {
+        this.triggerVideoDownload(blob, preset.id, 'mp4');
+        this.statusBanner = `VİDEO İNDİRİLDİ (${preset.id.toUpperCase()} · MP4)`;
+        this.statusBannerTimer = 2.6;
+        this.emitTelemetryNow();
+      } else if (this.replayExportCancelled && !this.disposed) {
+        this.statusBanner = 'KAYIT İPTAL EDİLDİ';
+        this.statusBannerTimer = 1.8;
+        this.emitTelemetryNow();
+      }
+    } catch {
+      this.replayOfflineExporting = false;
+      this.replayExportActive = false;
+      this.replayExportProgress = 0;
+      this.restoreRendererAfterExport();
+
+      if (!this.disposed && !this.replayExportCancelled) {
+        this.startMediaRecorderExport(preset, duration, 'mp4');
+      }
+    }
+  }
+
+  private triggerVideoDownload(
+    blob: Blob,
+    presetId: string,
+    ext: 'mp4' | 'webm'
+  ): void {
+    const url = URL.createObjectURL(blob);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fpv-replay-${presetId}-${stamp}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  private startMediaRecorderExport(
+    preset: (typeof REPLAY_EXPORT_PRESETS)[number],
+    duration: number,
+    requestedFormat: ReplayExportFormat
+  ): void {
+    const canvas = this.renderer.domElement;
+    if (
+      typeof MediaRecorder === 'undefined' ||
+      typeof canvas.captureStream !== 'function'
+    ) {
+      this.replayExportError = 'Tarayıcı MediaRecorder / captureStream desteklemiyor.';
+      this.statusBanner = 'KAYIT DESTEKLENMİYOR';
+      this.statusBannerTimer = 2.4;
+      this.emitTelemetryNow();
+      return;
+    }
+
+    const mp4MimeTypes = [
+      'video/mp4;codecs=avc1.42E01E',
+      'video/mp4;codecs=h264',
+      'video/mp4',
+    ];
+    const webmMimeTypes = [
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm',
+    ];
+
+    let actualFormat: ReplayExportFormat = requestedFormat;
+    let mimeType = '';
+    let fellBackToWebm = false;
+
+    if (requestedFormat === 'mp4') {
+      const mp4Match = mp4MimeTypes.find((m) => MediaRecorder.isTypeSupported(m));
+      if (mp4Match) {
+        mimeType = mp4Match;
+        actualFormat = 'mp4';
+      } else {
+        actualFormat = 'webm';
+        fellBackToWebm = true;
+        mimeType = webmMimeTypes.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+      }
+    } else {
+      mimeType = webmMimeTypes.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+      actualFormat = 'webm';
+    }
+
+    this.replayExportFormat = actualFormat;
+
+    // Rewind replay to 0 and ensure playback is running
+    this.replay.seek(0);
+    if (this.replay.isPaused()) {
+      this.replay.togglePause();
+    }
+    this.kamikaze.clearReplayBombs();
+    this.kamikaze.resetExplosionPool();
+    this.ballistics.clearReplayProjectiles();
+    this.droneModel?.clearTrails();
+
+    this.replayExportActive = true;
+    this.replayOfflineExporting = false;
+    this.replayExportCancelled = false;
+    this.replayExportElapsed = 0;
+    this.replayExportDuration = duration;
+    this.replayExportProgress = 0;
+    this.replayExportChunks = [];
+
+    if (this.bloomPass) {
+      this.replayExportPrevBloomEnabled = this.bloomPass.enabled;
+      this.bloomPass.enabled = false;
+    }
+
+    const exportW = preset.width & ~1;
+    const exportH = preset.height & ~1;
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(exportW, exportH, false);
+    this.camera.aspect = exportW / exportH;
+    this.camera.updateProjectionMatrix();
+    this.composer?.setPixelRatio(1);
+    this.composer?.setSize(exportW, exportH);
+    this.bloomPass?.resolution.set(
+      Math.max(1, Math.floor(exportW * 0.5)),
+      Math.max(1, Math.floor(exportH * 0.5))
+    );
+    const compositeCanvas = this.setupExportCompositeCanvas(exportW, exportH);
+
+    this.currentReplayFrame = this.replay.sampleAtCurrentTime();
+    if (this.currentReplayFrame) {
+      this.syncDroneAndCameraFromFrame(
+        this.currentReplayFrame,
+        0.016,
+        this.replay.getPlaybackTimeSec()
+      );
+    }
+    this.render();
+    if (this.currentReplayFrame) {
+      this.compositeExportFrame(this.currentReplayFrame, this.replay.getPlaybackTimeSec());
+    }
+
+    try {
+      const videoStream = compositeCanvas.captureStream(0);
+      const videoTracks = videoStream.getVideoTracks();
+      const videoTrack = (videoTracks[0] ?? null) as
+        | (MediaStreamTrack & { requestFrame?: () => void })
+        | null;
+
+      const audioStream = this.audio.getAudioStream();
+      const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
+      const combinedStream = new MediaStream([...videoTracks, ...audioTracks]);
+
+      const options: MediaRecorderOptions = {
+        videoBitsPerSecond: preset.videoBitsPerSecond,
+        ...(mimeType ? { mimeType } : {}),
+      };
+      const recorder = new MediaRecorder(combinedStream, options);
+
+      this.replayExportStream = videoStream; // Track only videoStream so audioStream stays alive for gameplay!
+      this.replayExportVideoTrack = videoTrack;
+      this.replayExportRecorder = recorder;
+
+      recorder.ondataavailable = (ev: BlobEvent) => {
+        if (ev.data && ev.data.size > 0) {
+          this.replayExportChunks.push(ev.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        this.replayExportError = 'Video kaydı sırasında hata oluştu.';
+        this.finishReplayExport(true);
+      };
+
+      recorder.onstop = () => {
+        const wasCancelled = this.replayExportCancelled;
+        const chunks = this.replayExportChunks;
+        const recordedMs = Math.max(250, Math.round(this.replayExportElapsed * 1000));
+        this.replayExportChunks = [];
+
+        if (this.replayExportStream) {
+          for (const track of this.replayExportStream.getTracks()) {
+            track.stop();
+          }
+          this.replayExportStream = null;
+        }
+        this.replayExportVideoTrack = null;
+        this.replayExportRecorder = null;
+        this.replayExportActive = false;
+        this.replayExportElapsed = 0;
+        this.replayExportProgress = 0;
+
+        this.restoreRendererAfterExport();
+
+        if (!wasCancelled && chunks.length > 0 && !this.disposed) {
+          const fallbackType = actualFormat === 'mp4' ? 'video/mp4' : 'video/webm';
+          const rawBlob = new Blob(chunks, { type: mimeType || fallbackType });
+
+          const finalizeDownload = (finalBlob: Blob) => {
+            if (this.disposed) return;
+            const ext = actualFormat === 'mp4' ? 'mp4' : 'webm';
+            this.triggerVideoDownload(finalBlob, preset.id, ext);
+
+            this.statusBanner = `VİDEO İNDİRİLDİ (${preset.id.toUpperCase()} · ${ext.toUpperCase()})`;
+            this.statusBannerTimer = 2.6;
+            this.emitTelemetryNow();
+          };
+
+          if (actualFormat === 'webm') {
+            void patchWebmDuration(rawBlob, recordedMs).then(finalizeDownload);
+          } else {
+            finalizeDownload(rawBlob);
+          }
+        } else if (wasCancelled && !this.disposed) {
+          this.statusBanner = 'KAYIT İPTAL EDİLDİ';
+          this.statusBannerTimer = 1.8;
+          this.emitTelemetryNow();
+        }
+      };
+
+      recorder.start(250);
+      videoTrack?.requestFrame?.();
+
+      this.statusBanner = fellBackToWebm
+        ? 'MP4 DESTEKLENMİYOR · WEBM KAYDI BAŞLADI'
+        : `KAYIT BAŞLADI · ${preset.id.toUpperCase()} ${actualFormat.toUpperCase()}`;
+      this.statusBannerTimer = fellBackToWebm ? 3.2 : 2.0;
+      this.emitTelemetryNow();
+    } catch {
+      this.replayExportActive = false;
+      this.replayExportVideoTrack = null;
+      this.replayExportError = 'MediaRecorder başlatılamadı.';
+      this.restoreRendererAfterExport();
+      this.statusBanner = 'KAYIT BAŞLATILAMADI';
+      this.statusBannerTimer = 2.2;
+      this.emitTelemetryNow();
+    }
+  }
+
+  public cancelReplayExport(): void {
+    if (!this.replayExportActive) return;
+    if (this.replayOfflineExporting) {
+      this.replayExportCancelled = true;
+      return;
+    }
+    this.finishReplayExport(true);
+  }
+
+  private finishReplayExport(cancelled: boolean): void {
+    this.replayExportCancelled = cancelled;
+    const rec = this.replayExportRecorder;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        this.replayExportActive = false;
+        this.replayExportVideoTrack = null;
+        this.restoreRendererAfterExport();
+      }
+    } else {
+      if (this.replayExportStream) {
+        for (const track of this.replayExportStream.getTracks()) {
+          track.stop();
+        }
+        this.replayExportStream = null;
+      }
+      this.replayExportVideoTrack = null;
+      this.replayExportRecorder = null;
+      this.replayExportActive = false;
+      this.restoreRendererAfterExport();
+      if (!this.disposed) {
+        this.emitTelemetryNow();
+      }
+    }
+  }
+
+  private restoreRendererAfterExport(): void {
+    if (this.disposed) return;
+    this.replayExportCanvas = null;
+    this.replayExportCtx = null;
+    if (this.bloomPass) {
+      this.bloomPass.enabled = this.replayExportPrevBloomEnabled;
+    }
+    this.applyVisualSettings();
+    this.handleResize();
+  }
+
+  public async loadCustomDroneModel(file: File): Promise<string> {
+    if (!this.droneModel) {
+      throw new Error('Drone model sistemi henüz hazır değil.');
+    }
+    await this.droneModel.loadCustomFile(file);
+    this.droneModel.setCustomYawDeg(this.settings.customDroneYawDeg ?? 0);
+    this.statusBanner = 'ÖZEL DRONE YÜKLENDİ';
+    this.statusBannerTimer = 2.0;
+    this.emitTelemetryNow();
+    return this.droneModel.modelName;
+  }
+
+  public async resetDroneModel(): Promise<void> {
+    if (!this.droneModel) return;
+    await this.droneModel.resetToDefaultModel();
+    this.statusBanner = 'VARSAYILAN DRONE';
+    this.statusBannerTimer = 2.0;
+    this.emitTelemetryNow();
+  }
+
+  public saveCurrentSpawn(): void {
+    if (!this.initialized || this.disposed) return;
+    const pos = this.physics.getDronePose().position;
+    this.activeSpawnPoint = {
+      x: pos.x,
+      y: Math.max(pos.y, 1.5),
+      z: pos.z,
+    };
+    this.statusBanner = 'SPAWN SAVED';
+    this.statusBannerTimer = 2.0;
+    this.emitTelemetryNow();
+  }
+
+  public cycleLighting(): LightingPreset {
+    const current = this.settings.lightingPreset ?? 'daylight';
+    const idx = LIGHTING_ORDER.indexOf(current);
+    const next = LIGHTING_ORDER[(idx + 1) % LIGHTING_ORDER.length];
+    this.settings = { ...this.settings, lightingPreset: next };
+    this.callbacks.onSettingsChange?.({ lightingPreset: next });
+    this.applyVisualSettings();
+    this.statusBanner = LIGHTING_BANNERS[next];
+    this.statusBannerTimer = 2.0;
+    this.emitTelemetryNow();
+    return next;
+  }
+
+  public toggleHeadlight(): boolean {
+    this.headlightOn = !this.headlightOn;
+    this.headlight.visible = this.headlightOn && this.phase !== 'menu';
+    this.statusBanner = this.headlightOn ? 'FAR AÇIK' : 'FAR KAPALI';
+    this.statusBannerTimer = 1.8;
+    this.emitTelemetryNow();
+    return this.headlightOn;
+  }
+
+  public pause(): void {
+    if (this.phase !== 'playing') return;
+    if (this.replay.isActive()) {
+      this.exitReplay();
+    }
+    this.setPhase('paused');
+    this.input.setPlaying(false);
+    this.input.exitPointerLock();
+    this.emitTelemetryNow();
+  }
+
+  public resume(): void {
+    if (this.phase !== 'paused') return;
+    this.audio.unlock();
+    this.setPhase('playing');
+    this.input.setPlaying(true);
+    this.input.requestPointerLock();
+    this.lastFrameTime = performance.now();
+    this.emitTelemetryNow();
+  }
+
+  public restart(): void {
+    this.callbacks.onRestart?.();
+    void this.startGame(
+      this.mode,
+      undefined,
+      this.difficulty,
+      this.controller.getFlightMode(),
+      this.aircraftId
+    );
+  }
+
+  public returnToMenu(): void {
+    this.teardownActiveSession();
+    this.setPhase('menu');
+    this.input.setPlaying(false);
+    this.input.exitPointerLock();
+    if (this.droneModel) {
+      this.droneModel.root.visible = false;
+    }
+    this.updateCockpitMeshVisibility();
+    this.camera.fov = 68;
+    this.camera.updateProjectionMatrix();
+    this.emitTelemetryNow();
+  }
+
+  public updateSettings(settings: GameSettings): void {
+    const prevDifficulty = this.difficulty;
+    if (settings.difficulty === 'easy' || settings.difficulty === 'realistic') {
+      this.difficulty = settings.difficulty;
+    }
+    this.settings = {
+      ...settings,
+      difficulty: this.difficulty,
+      cameraTiltDeg: clamp(settings.cameraTiltDeg ?? 30, 0, 60),
+    };
+
+    if (this.difficulty !== prevDifficulty) {
+      this.applyModePhysics(this.mode);
+    }
+
+    this.input.updateSettings(this.settings);
+    this.controller.updateSettings(this.settings);
+    this.input.setHoverThrottle(this.controller.getHoverThrottle());
+    this.audio.updateSettings(this.settings);
+    this.droneModel?.setCustomYawDeg(this.settings.customDroneYawDeg ?? 0);
+    this.applyVisualSettings();
+    this.emitTelemetryNow();
+  }
+
+  public requestPointerLock(): void {
+    this.audio.unlock();
+    if (this.phase === 'playing' && !this.replay.isActive()) {
+      this.input.requestPointerLock();
+    }
+  }
+
+  private applyModePhysics(mode: GameMode): void {
+    if (this.difficulty === 'easy' || mode === 'training') {
+      this.physics.setRestitution(0.72, 0.2);
+    } else if (mode === 'siha') {
+      this.physics.setRestitution(0.35, 0.45);
+    } else {
+      this.physics.setRestitution(0.16, 0.55);
+    }
+  }
+
+  private updateLensPassForCamera(): void {
+    if (!this.lensPass) return;
+    const isHigh = this.settings.quality === 'high';
+    const flirActive = this.flirEnabled && (this.cameraMode === 'gimbal' || this.aircraftId === 'mq9_reaper');
+    this.lensPass.uniforms.uFlir.value = flirActive ? 1.0 : 0.0;
+
+    if (this.cameraMode === 'fpv' && !this.isFixedWingActive) {
+      const distAmount = clamp(this.settings.lensDistortion, 0, 1);
+      this.lensPass.uniforms.uDistortion.value = distAmount * 0.24;
+      this.lensPass.uniforms.uVignette.value = 0.16 + distAmount * 0.24;
+      this.lensPass.enabled = distAmount > 0.005 || isHigh || flirActive;
+    } else if (this.cameraMode === 'gopro' && !this.isFixedWingActive) {
+      const distAmount = clamp(this.settings.lensDistortion, 0, 1) * 0.45;
+      this.lensPass.uniforms.uDistortion.value = distAmount * 0.18;
+      this.lensPass.uniforms.uVignette.value = 0.08;
+      this.lensPass.enabled = distAmount > 0.005 || isHigh || flirActive;
+    } else {
+      this.lensPass.uniforms.uDistortion.value = 0;
+      this.lensPass.uniforms.uVignette.value = flirActive ? 0.22 : 0.08;
+      this.lensPass.enabled = isHigh || flirActive;
+    }
+  }
+
+  private applyVisualSettings(): void {
+    const isHigh = this.settings.quality === 'high';
+    const dpr = isHigh ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.shadowMap.enabled = this.settings.shadowsEnabled;
+    this.renderer.toneMappingExposure = clamp(this.settings.exposure ?? 1.15, 0.5, 2.2);
+
+    const preset = this.settings.lightingPreset ?? 'daylight';
+    this.scene.environmentIntensity = ENV_INTENSITY_BY_PRESET[preset] ?? 0.9;
+
+    const farDist = clamp(this.settings.drawDistance, 200, 1400);
+    if (Math.abs(this.camera.far - farDist) > 0.5) {
+      this.camera.far = farDist;
+      this.camera.updateProjectionMatrix();
+    }
+
+    if (this.bloomPass) {
+      this.bloomPass.enabled = this.settings.bloomEnabled;
+      this.bloomPass.strength = this.settings.bloomEnabled ? (isHigh ? 0.44 : 0.32) : 0;
+    }
+
+    this.updateLensPassForCamera();
+
+    if (!this.replayExportActive) {
+      const width = Math.max(this.container.clientWidth, 1);
+      const height = Math.max(this.container.clientHeight, 1);
+      this.renderer.setSize(width, height);
+      this.composer?.setPixelRatio(dpr);
+      this.composer?.setSize(width, height);
+    }
+
+    this.currentMap?.setVisualSettings(this.getMapVisualSettings());
+  }
+
+  private setPhase(phase: GamePhase): void {
+    if (this.phase === phase) return;
+    this.phase = phase;
+    this.callbacks.onPhaseChange(phase);
+  }
+
+  private handleResize(): void {
+    if (this.disposed || this.replayExportActive) return;
+    const width = Math.max(this.container.clientWidth, window.innerWidth, 1);
+    const height = Math.max(this.container.clientHeight, window.innerHeight, 1);
+
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+
+    this.renderer.setSize(width, height);
+    this.composer?.setSize(width, height);
+    this.bloomPass?.resolution.set(width, height);
+  }
+
+  private startLoop(): void {
+    const tick = (now: number) => {
+      if (this.disposed) return;
+      this.rafId = requestAnimationFrame(tick);
+
+      const rawDt = (now - this.lastFrameTime) / 1000;
+      this.lastFrameTime = now;
+      if (this.replayOfflineExporting) return;
+
+      const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
+
+      this.update(dt);
+      this.render();
+    };
+
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private getActiveRenderPose(): {
+    position: THREE.Vector3;
+    quaternion: THREE.Quaternion;
+    speedKmh: number;
+  } {
+    if (this.replay.isActive() && this.currentReplayFrame) {
+      return {
+        position: this.currentReplayFrame.position,
+        quaternion: this.currentReplayFrame.quaternion,
+        speedKmh: this.currentReplayFrame.speedKmh,
+      };
+    }
+    const pose = this.physics.getDronePose();
+    return {
+      position: pose.position,
+      quaternion: pose.quaternion,
+      speedKmh: pose.linvel.length() * 3.6,
+    };
+  }
+
+  private syncDroneAndCameraFromFrame(
+    frame: InterpolatedReplayFrame,
+    dt: number,
+    replayTimeSec: number
+  ): void {
+    // Follow recorded camera/gimbal/FLIR state unless user manually overrode camera with C
+    if (!this.replayCameraOverridden) {
+      if (this.cameraMode !== frame.cameraMode) {
+        this.cameraMode = frame.cameraMode;
+        if (this.cameraMode === 'chase') {
+          this.chaseInitialized = false;
+        }
+        this.updateLensPassForCamera();
+        this.updateCockpitMeshVisibility();
+      }
+      this.gimbalYawOffset = frame.gimbalYaw;
+      this.gimbalPitchDeg = frame.gimbalPitch;
+      this.gimbalZoom = frame.gimbalZoom;
+      if (this.flirEnabled !== frame.flirEnabled) {
+        this.flirEnabled = frame.flirEnabled;
+        this.updateLensPassForCamera();
+      }
+    }
+
+    if (this.droneModel) {
+      this.droneModel.root.visible = frame.droneVisible && this.cameraMode !== 'gimbal';
+      this.droneModel.root.position.copy(frame.position);
+      this.droneModel.root.quaternion.copy(frame.quaternion);
+      this.droneModel.update({
+        dt: this.replay.isPaused() && !this.replayOfflineExporting ? 0 : dt,
+        throttle: frame.throttle,
+        motorsArmed: frame.motorsArmed,
+        flightMode: frame.flightMode,
+        cameraMode: this.cameraMode,
+        afterburner: frame.afterburner,
+        gForce: frame.gForce,
+        aoaDeg: frame.aoaDeg,
+        worldPosition: frame.position,
+        worldQuaternion: frame.quaternion,
+      });
+    }
+
+    if (this.mode === 'kamikaze' || this.mode === 'siha' || this.mode === 'jet' || this.isFixedWingActive) {
+      const absReplayTime = this.replay.getWindowStartSec() + replayTimeSec;
+      this.kamikaze.syncReplayTargetsAt(absReplayTime);
+    }
+
+    if (this.isFixedWingActive) {
+      this.ballistics.computeCcipForReplay(
+        frame.position,
+        frame.quaternion,
+        frame.velocity,
+        frame.activeWeaponIdx,
+        true,
+        frame.laserActive
+      );
+    } else if (this.mode === 'siha') {
+      this.kamikaze.updateCcipMarker(frame.position, frame.velocity, true, true);
+    }
+
+    this.updateHeadlightPose(frame.position, frame.quaternion);
+    this.updateActiveCamera(dt, frame.position, frame.quaternion, frame.speedKmh);
+  }
+
+  private update(dt: number): void {
+    let simDt = dt;
+    if (this.slowMoTimer > 0) {
+      this.slowMoTimer = Math.max(0, this.slowMoTimer - dt);
+      simDt = dt * 0.25;
+    }
+
+    const shadowFocusPos =
+      this.phase === 'menu' ? this.camera.position : this.getActiveRenderPose().position;
+    this.currentMap?.update(simDt, shadowFocusPos);
+    if (
+      (this.mode === 'kamikaze' || this.mode === 'siha' || this.mode === 'jet' || this.isFixedWingActive) &&
+      this.phase !== 'menu' &&
+      !this.replay.isActive()
+    ) {
+      this.kamikaze.updateVisuals(simDt, false, this.replay.getRecordedTimeSec());
+    }
+
+    if (this.phase === 'menu' || this.phase === 'paused') {
+      if (this.phase === 'menu') {
+        this.updateMenuCamera(dt);
+      }
+      this.audio.update({
+        throttle: 0,
+        angularLoad: 0,
+        speedKmh: 0,
+        motorsArmed: false,
+        staticIntensity: 0,
+        propwashIntensity: 0,
+        droneProfile: this.settings.droneProfile,
+        audioProfile: getAudioProfileForAircraft(this.aircraftId),
+        aircraftId: this.aircraftId,
+        afterburner: 0,
+        active: false,
+        dt,
+      });
+      return;
+    }
+
+    if (this.phase === 'target_destroyed') {
+      if (this.cameraShake > 0.001) {
+        this.cameraShake *= Math.exp(-6 * dt);
+      } else {
+        this.cameraShake = 0;
+      }
+      const boomPos = this.kamikaze.getLastExplosionPosition();
+      const shakeMag = this.cameraShake * 0.25;
+      this.camera.position.set(
+        boomPos.x + Math.sin(this.menuOrbitAngle) * 16 + (Math.random() - 0.5) * shakeMag,
+        boomPos.y + 8 + (Math.random() - 0.5) * shakeMag,
+        boomPos.z + Math.cos(this.menuOrbitAngle) * 16
+      );
+      this.menuOrbitAngle += dt * 0.35;
+      this.camera.up.set(0, 1, 0);
+      this.camera.lookAt(boomPos);
+      this.audio.update({
+        throttle: 0,
+        angularLoad: 0,
+        speedKmh: 0,
+        motorsArmed: false,
+        staticIntensity: 0,
+        propwashIntensity: 0,
+        droneProfile: this.settings.droneProfile,
+        audioProfile: getAudioProfileForAircraft(this.aircraftId),
+        aircraftId: this.aircraftId,
+        afterburner: 0,
+        active: false,
+        dt,
+      });
+      return;
+    }
+
+    if (this.statusBannerTimer > 0) {
+      this.statusBannerTimer = Math.max(0, this.statusBannerTimer - dt);
+    }
+
+    // --- Instant Replay Playback Branch ---
+    if (this.replay.isActive()) {
+      const prevReplayTime = this.replay.getPlaybackTimeSec();
+      const frame = this.replay.advance(dt);
+      const nextReplayTime = this.replay.getPlaybackTimeSec();
+      this.currentReplayFrame = frame;
+
+      if (!this.replay.isPaused()) {
+        if (nextReplayTime < prevReplayTime) {
+          this.kamikaze.clearReplayBombs();
+          this.ballistics.clearReplayProjectiles();
+          this.droneModel?.clearTrails();
+        }
+        const droppedBombs = this.replay.getBombDropEventsInWindow(prevReplayTime, nextReplayTime);
+        for (const bd of droppedBombs) {
+          this.kamikaze.triggerReplayBombVisual(bd.x, bd.y, bd.z, bd.vx, bd.vy, bd.vz);
+        }
+        const firedProjs = this.replay.getProjectileFireEventsInWindow(prevReplayTime, nextReplayTime);
+        for (const pe of firedProjs) {
+          this.ballistics.triggerReplayProjectile(pe);
+          if (pe.weaponId === 'gun_20mm' || pe.weaponId === 'gun_30mm') {
+            this.audio.playGunshot(pe.weaponId === 'gun_30mm' ? '30mm' : '20mm');
+          } else if (pe.weaponId === 'hellfire' || pe.weaponId === 'maverick') {
+            this.audio.playMissileLaunch();
+          }
+        }
+        const crossed = this.replay.getExplosionEventsInWindow(prevReplayTime, nextReplayTime);
+        for (const ev of crossed) {
+          this.kamikaze.triggerExplosionVisual(ev.x, ev.y, ev.z, ev.scale);
+          this.audio.playExplosionSound(ev.scale);
+        }
+      }
+
+      this.replayLastPlaybackTime = nextReplayTime;
+
+      if (this.replayExportActive && !this.replayOfflineExporting && !this.replay.isPaused()) {
+        this.replayExportElapsed += dt;
+        this.replayExportProgress =
+          this.replayExportDuration > 0
+            ? clamp(this.replayExportElapsed / this.replayExportDuration, 0, 1)
+            : 0;
+        if (this.replayExportElapsed >= this.replayExportDuration) {
+          this.finishReplayExport(false);
+        }
+      }
+
+      if (frame) {
+        this.syncDroneAndCameraFromFrame(frame, dt, nextReplayTime);
+
+        if (!this.replay.isPaused()) {
+          this.kamikaze.updateVisuals(dt, true);
+          this.ballistics.updateReplayProjectiles(dt);
+        }
+
+        this.audio.update({
+          throttle: frame.throttle,
+          angularLoad: Math.min(1.2, frame.gForce / 6),
+          speedKmh: frame.speedKmh,
+          motorsArmed: frame.motorsArmed,
+          staticIntensity: 0,
+          propwashIntensity: 0,
+          droneProfile: this.settings.droneProfile,
+          audioProfile: getAudioProfileForAircraft(this.aircraftId),
+          aircraftId: this.aircraftId,
+          afterburner: frame.afterburner,
+          active: !this.replay.isPaused(),
+          dt,
+        });
+      }
+
+      this.telemetryTimer += dt;
+      if (this.telemetryTimer >= TELEMETRY_INTERVAL) {
+        this.telemetryTimer = 0;
+        this.emitTelemetryNow();
+      }
+      return;
+    }
+
+    // --- Kamikaze Impact / Respawn Camera Branch (1.6 - 1.8s) ---
+    if (this.phase === 'playing' && this.mode === 'kamikaze' && this.kamikazeRespawnCamTimer > 0) {
+      this.kamikazeRespawnCamTimer -= dt;
+      if (this.cameraShake > 0.001) {
+        this.cameraShake *= Math.exp(-6 * dt);
+      } else {
+        this.cameraShake = 0;
+      }
+      const boomPos = this.kamikaze.getLastExplosionPosition();
+      const shakeMag = this.cameraShake * 0.22;
+      this.kamikazeImpactOrbitAngle += dt * 0.65;
+      this.camera.position.set(
+        boomPos.x + Math.sin(this.kamikazeImpactOrbitAngle) * 18 + (Math.random() - 0.5) * shakeMag,
+        boomPos.y + 9 + (Math.random() - 0.5) * shakeMag,
+        boomPos.z + Math.cos(this.kamikazeImpactOrbitAngle) * 18
+      );
+      this.camera.up.set(0, 1, 0);
+      this.camera.lookAt(boomPos);
+
+      // Keep recording replay frames with droneVisible = false during impact camera
+      this.replay.recordStep(dt, {
+        position: boomPos,
+        velocity: new THREE.Vector3(),
+        quaternion: this.camera.quaternion,
+        throttle: 0,
+        speedKmh: 0,
+        altitudeM: Math.max(0, boomPos.y),
+        pitchDeg: 0,
+        rollDeg: 0,
+        headingDeg: 0,
+        flightMode: this.controller.getFlightMode(),
+        motorsArmed: false,
+        droneVisible: false,
+        cameraMode: this.cameraMode,
+        kamikazeDestroyed: this.kamikaze.getDestroyedCount(),
+        kamikazeDronesRem: this.kamikazeDronesRemaining,
+      });
+
+      this.audio.update({
+        throttle: 0,
+        angularLoad: 0,
+        speedKmh: 0,
+        motorsArmed: false,
+        staticIntensity: 0,
+        propwashIntensity: 0,
+        droneProfile: this.settings.droneProfile,
+        audioProfile: getAudioProfileForAircraft(this.aircraftId),
+        aircraftId: this.aircraftId,
+        afterburner: 0,
+        active: true,
+        dt,
+      });
+
+      if (this.kamikazeRespawnCamTimer <= 0) {
+        const action = this.kamikazePendingAction;
+        this.kamikazePendingAction = null;
+        if (action === 'victory') {
+          this.setPhase('target_destroyed');
+          this.input.setPlaying(false);
+          this.input.exitPointerLock();
+        } else if (action === 'failed') {
+          this.setPhase('crashed');
+          this.input.setPlaying(false);
+          this.input.exitPointerLock();
+        } else {
+          this.respawnKamikazeDrone();
+        }
+        this.emitTelemetryNow();
+        return;
+      }
+
+      this.telemetryTimer += dt;
+      if (this.telemetryTimer >= TELEMETRY_INTERVAL) {
+        this.telemetryTimer = 0;
+        this.emitTelemetryNow();
+      }
+      return;
+    }
+
+    // --- Live Flight / Crashed Physics Branch ---
+    this.latestInput = this.input.poll(simDt);
+
+    if (this.isFixedWingActive) {
+      const gimbalActive = this.cameraMode === 'gimbal';
+      const fwInput = gimbalActive
+        ? { ...this.latestInput, pitch: 0, roll: 0, yaw: 0 }
+        : this.latestInput;
+      if (gimbalActive && this.aircraftId === 'mq9_reaper') {
+        const dx = this.latestInput.mouseDeltaX ?? 0;
+        const dy = this.latestInput.mouseDeltaY ?? 0;
+        const slewScale = 0.0022 / this.gimbalZoom;
+        this.gimbalYawOffset = clamp(this.gimbalYawOffset - dx * slewScale, -1.65, 1.65);
+        this.gimbalPitchDeg = clamp(this.gimbalPitchDeg - dy * slewScale * 57.3, -89, -15);
+      }
+
+      this.physics.step(simDt, (fixedDt) => {
+        this.fixedWing.stepPhysics(
+          this.physics,
+          fwInput,
+          fixedDt,
+          this.controller.isMotorsArmed()
+        );
+      });
+    } else {
+      this.physics.step(simDt, (fixedDt) => {
+        this.controller.stepPhysics(this.physics, this.latestInput, fixedDt);
+      });
+    }
+
+    const pose = this.physics.getDronePose();
+    const speedKmh = pose.linvel.length() * 3.6;
+
+    // Update fixed-wing / jet ballistics, continuous gun fire, laser designation & CCIP
+    if (this.phase === 'playing' && this.isFixedWingActive) {
+      if (this.latestInput.fireHeld && this.ballistics.isGunActive()) {
+        this.fireAircraftWeapon(true);
+      }
+
+      if (this.cameraMode === 'gimbal' && this.laserEnabled) {
+        const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+        const toi = this.physics.castRay(this.camera.position, dir, 1800);
+        if (toi !== null) {
+          this.laserWorldPos.copy(this.camera.position).addScaledVector(dir, toi);
+          this.laserTargetDistM = Math.round(toi);
+          this.ballistics.setLaserDesignation(true, this.laserWorldPos);
+        } else {
+          this.laserTargetDistM = 0;
+          this.ballistics.setLaserDesignation(false);
+        }
+      } else {
+        this.laserTargetDistM = 0;
+        this.ballistics.setLaserDesignation(false);
+      }
+
+      this.ballistics.computeCcip(
+        pose.position,
+        pose.quaternion,
+        pose.linvel,
+        true
+      );
+
+      this.ballistics.update(
+        simDt,
+        this.fixedWing.getFlightTimeSec(),
+        this.replay.getRecordedTimeSec(),
+        (res, spec) => {
+          const distToCam = pose.position.distanceTo(res.hitPos);
+          const distIntensity = clamp(1.15 - distToCam / 480, 0.35, 1.15);
+          const scale =
+            spec.kind === 'gun'
+              ? 0.45
+              : res.destroyedNow > 0
+                ? Math.max(0.9, distIntensity)
+                : distIntensity * 0.72;
+          this.audio.playExplosionSound(scale);
+          this.replay.recordExplosion(res.hitPos.x, res.hitPos.y, res.hitPos.z, scale);
+          this.cameraShake = Math.max(
+            this.cameraShake,
+            res.destroyedNow > 0 ? 0.95 : spec.kind === 'gun' ? 0.14 : 0.42
+          );
+          if (res.destroyedNow > 0) {
+            this.statusBanner = `HEDEF İMHA (${spec.label.toUpperCase()})`;
+            this.statusBannerTimer = 2.0;
+          }
+          this.emitTelemetryNow();
+        }
+      );
+    }
+
+    // Record 60Hz sample into 30-second ring buffer during active live flight
+    if (this.phase === 'playing') {
+      const angles = this.controller.computeEulerAnglesDeg(pose.quaternion);
+      const ammoTuple = this.isFixedWingActive ? this.ballistics.getAmmoTuple() : [0, 0, 0];
+      const fwSnap = this.isFixedWingActive ? this.fixedWing.getTelemetrySnapshot() : null;
+      this.replay.recordStep(dt, {
+        position: pose.position,
+        velocity: pose.linvel,
+        quaternion: pose.quaternion,
+        throttle: this.isFixedWingActive ? this.fixedWing.getThrottle() : this.controller.getThrottle(),
+        speedKmh,
+        altitudeM: Math.max(0, pose.position.y),
+        pitchDeg: angles.pitchDeg,
+        rollDeg: angles.rollDeg,
+        headingDeg: angles.headingDeg,
+        flightMode: this.controller.getFlightMode(),
+        motorsArmed: this.controller.isMotorsArmed(),
+        droneVisible: !this.kamikazeHitPending && this.kamikazeRespawnCamTimer <= 0,
+        cameraMode: this.cameraMode,
+        gimbalYaw: this.gimbalYawOffset,
+        gimbalPitch: this.gimbalPitchDeg,
+        gimbalZoom: this.gimbalZoom,
+        flirEnabled: this.flirEnabled,
+        laserActive: this.cameraMode === 'gimbal' && this.laserEnabled && this.laserTargetDistM > 0,
+        laserDistM: this.laserTargetDistM,
+        afterburner: this.isFixedWingActive ? this.fixedWing.getAfterburner() : 0,
+        gForce: fwSnap ? fwSnap.gForce : 1,
+        aoaDeg: fwSnap ? fwSnap.aoaDeg : 0,
+        mach: fwSnap ? fwSnap.mach : 0,
+        airspeedKts: fwSnap ? fwSnap.airspeedKts : speedKmh / 1.852,
+        stallWarning: fwSnap ? fwSnap.stallWarning : false,
+        sihaFlightMode: fwSnap ? fwSnap.sihaFlightMode : 'CRUISE',
+        activeWeaponIdx: this.isFixedWingActive ? this.ballistics.getActiveSlotIndex() : 0,
+        ammo0: ammoTuple[0],
+        ammo1: ammoTuple[1],
+        ammo2: ammoTuple[2],
+        kamikazeDestroyed: this.kamikaze.getDestroyedCount(),
+        kamikazeDronesRem: this.kamikazeDronesRemaining,
+        sihaDestroyed: this.kamikaze.getDestroyedCount(),
+      });
+    }
+
+    // --- Kamikaze Multi-Target Hit Check & Auto-Respawn ---
+    if (this.phase === 'playing' && this.mode === 'kamikaze') {
+      const hit = this.kamikaze.checkHit(
+        pose.position,
+        speedKmh,
+        this.controller.getFlightTimeSec(),
+        this.replay.getRecordedTimeSec()
+      );
+      if (hit) {
+        const hitScale = clamp(speedKmh / 140, 0.6, 1.2);
+        this.kamikazeDronesRemaining = Math.max(0, this.kamikazeDronesRemaining - 1);
+        this.cameraShake = 1.65;
+        this.slowMoTimer = 0.25;
+        this.audio.playExplosionSound(hitScale);
+        this.replay.recordExplosion(hit.hitPos.x, hit.hitPos.y, hit.hitPos.z, hitScale);
+        this.controller.setMotorsArmed(false);
+        if (this.droneModel) {
+          this.droneModel.root.visible = false;
+        }
+        this.kamikazeImpactOrbitAngle = Math.atan2(
+          this.camera.position.x - hit.hitPos.x,
+          this.camera.position.z - hit.hitPos.z
+        );
+        this.kamikazeRespawnCamTimer = 1.8;
+        if (hit.allDestroyed) {
+          this.kamikazePendingAction = 'victory';
+          this.kamikazeMissionOutcome = 'victory';
+          this.statusBanner = 'TÜM HEDEFLER İMHA EDİLDİ!';
+        } else if (this.kamikazeDronesRemaining <= 0) {
+          this.kamikazePendingAction = 'failed';
+          this.kamikazeMissionOutcome = 'failed';
+          this.statusBanner = 'GÖREV BAŞARISIZ · DRONE HAKKI BİTTİ';
+        } else {
+          this.kamikazePendingAction = 'respawn';
+          this.kamikazeMissionOutcome = 'in_progress';
+          this.statusBanner = `HEDEF İMHA (${this.kamikaze.getDestroyedCount()}/${this.kamikaze.getTargetCount()})`;
+        }
+        this.statusBannerTimer = 2.0;
+        this.emitTelemetryNow();
+        return;
+      }
+    }
+
+    // --- SİHA Bomb Update & Impact Check (legacy quad SİHA fallback only) ---
+    if (this.phase === 'playing' && this.mode === 'siha' && !this.isFixedWingActive) {
+      if (this.kamikazeHitPending) {
+        this.kamikaze.updateCcipMarker(pose.position, pose.linvel, false);
+        this.kamikazeHitDelayTimer -= dt;
+        if (this.kamikazeHitDelayTimer <= 0) {
+          this.kamikazeHitPending = false;
+          this.setPhase('target_destroyed');
+          this.input.setPlaying(false);
+          this.input.exitPointerLock();
+          this.emitTelemetryNow();
+          return;
+        }
+      } else {
+        const impacts = this.kamikaze.updateBombs(
+          simDt,
+          this.controller.getFlightTimeSec(),
+          this.replay.getRecordedTimeSec()
+        );
+        this.kamikaze.updateCcipMarker(
+          pose.position,
+          pose.linvel,
+          !this.replay.isActive()
+        );
+        for (const imp of impacts) {
+          const distToDrone = pose.position.distanceTo(imp.hitPos);
+          const distIntensity = clamp(1.15 - distToDrone / 240, 0.45, 1.15);
+          const expScale = imp.destroyedNow > 0 ? Math.max(0.85, distIntensity) : distIntensity * 0.75;
+          this.audio.playExplosionSound(expScale);
+          this.replay.recordExplosion(imp.hitPos.x, imp.hitPos.y, imp.hitPos.z, expScale);
+          this.cameraShake = Math.max(
+            this.cameraShake,
+            imp.destroyedNow > 0 ? 1.15 : 0.55
+          );
+          if (imp.destroyedNow > 0) {
+            this.statusBanner = `HEDEF İMHA (+${imp.destroyedNow * 2} MÜHİMMAT)`;
+            this.statusBannerTimer = 2.2;
+          }
+          if (imp.allDestroyed) {
+            this.kamikazeHitPending = true;
+            this.kamikazeHitDelayTimer = 0.85;
+          }
+          this.emitTelemetryNow();
+        }
+      }
+    }
+
+    if (this.droneModel && !this.kamikazeHitPending) {
+      this.droneModel.root.visible = this.cameraMode !== 'gimbal';
+      this.droneModel.root.position.copy(pose.position);
+      this.droneModel.root.quaternion.copy(pose.quaternion);
+      this.droneModel.update({
+        dt: simDt,
+        throttle: this.isFixedWingActive ? this.fixedWing.getThrottle() : this.controller.getThrottle(),
+        motorsArmed: this.controller.isMotorsArmed(),
+        flightMode: this.controller.getFlightMode(),
+        cameraMode: this.cameraMode,
+        afterburner: this.isFixedWingActive ? this.fixedWing.getAfterburner() : 0,
+        gForce: this.isFixedWingActive ? this.fixedWing.getGForce() : 1,
+        aoaDeg: this.isFixedWingActive ? this.fixedWing.getAoaDeg() : 0,
+        worldPosition: pose.position,
+        worldQuaternion: pose.quaternion,
+      });
+    }
+
+    this.updateHeadlightPose(pose.position, pose.quaternion);
+    this.updateActiveCamera(dt, pose.position, pose.quaternion, speedKmh);
+
+    this.audio.update({
+      throttle: this.isFixedWingActive ? this.fixedWing.getThrottle() : this.controller.getThrottle(),
+      angularLoad: this.isFixedWingActive ? Math.min(1.2, this.fixedWing.getGForce() / 6) : this.controller.getAngularLoad(),
+      speedKmh,
+      motorsArmed: this.controller.isMotorsArmed(),
+      staticIntensity:
+        this.cameraMode === 'fpv' && !this.isFixedWingActive
+          ? this.controller.getStaticIntensity()
+          : 0,
+      propwashIntensity: this.isFixedWingActive ? 0 : this.controller.getPropwashIntensity(),
+      droneProfile: this.settings.droneProfile,
+      audioProfile: getAudioProfileForAircraft(this.aircraftId),
+      aircraftId: this.aircraftId,
+      afterburner: this.isFixedWingActive ? this.fixedWing.getAfterburner() : 0,
+      active: true,
+      dt,
+    });
+
+    this.telemetryTimer += dt;
+    if (this.telemetryTimer >= TELEMETRY_INTERVAL) {
+      this.telemetryTimer = 0;
+      this.emitTelemetryNow();
+    }
+  }
+
+  private updateHeadlightPose(dronePos: THREE.Vector3, droneQuat: THREE.Quaternion): void {
+    if (!this.headlightOn) {
+      this.headlight.visible = false;
+      return;
+    }
+    this.headlight.visible = true;
+
+    // Mount headlight on the front nose of the 0.35m quad, angled along camera tilt
+    this.headlightNoseOffset.set(0, 0.025, -0.15).applyQuaternion(droneQuat);
+    this.headlight.position.copy(dronePos).add(this.headlightNoseOffset);
+
+    const tiltRad = THREE.MathUtils.degToRad(clamp(this.settings.cameraTiltDeg ?? 30, 0, 60));
+    this.headlightForward
+      .set(0, Math.sin(tiltRad) * 30, -Math.cos(tiltRad) * 30)
+      .applyQuaternion(droneQuat);
+    this.headlightTarget.position.copy(this.headlight.position).add(this.headlightForward);
+    this.headlightTarget.updateMatrixWorld();
+  }
+
+  private updateMenuCamera(dt: number): void {
+    this.menuOrbitAngle += dt * 0.045;
+    const isMilitaryValley =
+      this.currentMapSource?.kind === 'preset' &&
+      this.currentMapSource.id === 'military_valley';
+    const radius = isMilitaryValley ? 185 : 150;
+    const x = Math.sin(this.menuOrbitAngle) * radius;
+    const z = Math.cos(this.menuOrbitAngle) * radius;
+    const lookY = Math.max(14, this.activeSpawnPoint.y + 2);
+    const y = Math.max(55, this.activeSpawnPoint.y + 34) + Math.sin(this.menuOrbitAngle * 1.4) * 8;
+
+    this.camera.up.set(0, 1, 0);
+    this.camera.position.set(x, y, z);
+    this.camera.lookAt(0, lookY, -20);
+
+    if (Math.abs(this.camera.fov - 62) > 0.1) {
+      this.camera.fov = 62;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private updateActiveCamera(
+    dt: number,
+    dronePos: THREE.Vector3,
+    droneQuat: THREE.Quaternion,
+    speedKmh: number
+  ): void {
+    const propwash = this.replay.isActive() ? 0 : this.controller.getPropwashIntensity();
+
+    if (this.cameraShake > 0.001) {
+      this.cameraShake *= Math.exp(-11 * dt);
+    } else {
+      this.cameraShake = 0;
+    }
+
+    if (this.cameraMode === 'fpv' || this.cameraMode === 'gopro') {
+      this.updateFirstPersonCamera(dt, dronePos, droneQuat, speedKmh, propwash, this.cameraMode === 'gopro');
+    } else if (this.cameraMode === 'gimbal') {
+      this.updateGimbalCamera(dt, dronePos, droneQuat);
+    } else if (this.cameraMode === 'chase') {
+      this.updateChaseCamera(dt, dronePos, droneQuat, speedKmh);
+    } else {
+      this.updateLosCamera(dt, dronePos);
+    }
+  }
+
+  private updateGimbalCamera(
+    dt: number,
+    dronePos: THREE.Vector3,
+    droneQuat: THREE.Quaternion
+  ): void {
+    const zoomFov = this.gimbalZoom === 8 ? 9 : this.gimbalZoom === 4 ? 18 : 58;
+    const fovAlpha = 1 - Math.exp(-10 * dt);
+    this.currentFov += (zoomFov - this.currentFov) * fovAlpha;
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.camEuler.setFromQuaternion(droneQuat, 'YXZ');
+    const yawRad = this.camEuler.y + this.gimbalYawOffset;
+    const pitchRad = THREE.MathUtils.degToRad(this.gimbalPitchDeg);
+
+    const shakeMag = this.cameraShake * 0.06;
+    const shakeRoll = (Math.random() - 0.5) * this.cameraShake * 0.04;
+    const shakePitch = (Math.random() - 0.5) * this.cameraShake * 0.03;
+
+    this.camEuler.set(pitchRad + shakePitch, yawRad, shakeRoll, 'YXZ');
+    this.camera.quaternion.setFromEuler(this.camEuler);
+    this.camera.up.set(0, 1, 0);
+    const mountDrop = this.isFixedWingActive ? 1.45 : 0.16;
+    this.camera.position.set(
+      dronePos.x + (Math.random() - 0.5) * shakeMag,
+      dronePos.y - mountDrop + (Math.random() - 0.5) * shakeMag,
+      dronePos.z + (Math.random() - 0.5) * shakeMag
+    );
+  }
+
+  private updateCockpitMeshVisibility(): void {
+    if (!this.droneModel) return;
+    const inCockpit =
+      this.isFixedWingActive && (this.cameraMode === 'fpv' || this.cameraMode === 'gopro');
+
+    const saveAndSetMat = (mat: THREE.Material, opacity: number) => {
+      if (!this.cockpitOrigMatState.has(mat)) {
+        this.cockpitOrigMatState.set(mat, {
+          transparent: mat.transparent,
+          opacity: mat.opacity,
+          depthWrite: mat.depthWrite,
+        });
+      }
+      mat.transparent = true;
+      mat.opacity = opacity;
+      mat.depthWrite = false;
+      mat.needsUpdate = true;
+    };
+
+    const restoreMat = (mat: THREE.Material) => {
+      const orig = this.cockpitOrigMatState.get(mat);
+      if (orig) {
+        mat.transparent = orig.transparent;
+        mat.opacity = orig.opacity;
+        mat.depthWrite = orig.depthWrite;
+        mat.needsUpdate = true;
+      }
+    };
+
+    this.droneModel.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+
+      if (!inCockpit) {
+        const origVis = this.cockpitOrigMeshVisible.get(obj);
+        if (origVis !== undefined) {
+          obj.visible = origVis;
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.Material) restoreMat(m);
+        }
+        return;
+      }
+
+      if (!this.cockpitOrigMeshVisible.has(obj)) {
+        this.cockpitOrigMeshVisible.set(obj, obj.visible);
+      }
+
+      const name = obj.name;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+
+      // Generic safeguard against pilot/helmet/headrest/ejection seat meshes blocking the camera
+      if (COCKPIT_OCCLUDER_NAME_RE.test(name)) {
+        obj.visible = false;
+        return;
+      }
+
+      if (this.aircraftId === 'f22a') {
+        // Hide headrest / seat-back / milky combiner glass & canopy tint meshes blocking pilot eye
+        if (name === 'Object_4' || name === 'Object_6' || name === 'Object_9' || name === 'Object_20') {
+          obj.visible = false;
+          return;
+        }
+        for (const m of mats) {
+          if (!(m instanceof THREE.Material)) continue;
+          if (m.name === 'Glowing_green.001' || m.name === 'plumes') {
+            obj.visible = false;
+            return;
+          }
+        }
+      } else if (this.aircraftId === 'f16c') {
+        for (const m of mats) {
+          if (!(m instanceof THREE.Material)) continue;
+          if (name === 'F16C_Canopy' || m.name.toLowerCase() === 'glass') {
+            saveAndSetMat(m, 0.10);
+          }
+        }
+      } else if (this.aircraftId === 'a10c') {
+        // A-10C GLB node names are swapped: A10C_Airframe uses Glass (canopy); NEVER hide A10C_Canopy (fuselage)!
+        for (const m of mats) {
+          if (!(m instanceof THREE.Material)) continue;
+          if (m.name.toLowerCase() === 'glass') {
+            saveAndSetMat(m, 0.08);
+          }
+        }
+      }
+    });
+  }
+
+  private updateFirstPersonCamera(
+    dt: number,
+    dronePos: THREE.Vector3,
+    droneQuat: THREE.Quaternion,
+    speedKmh: number,
+    propwash: number,
+    isGoPro: boolean
+  ): void {
+    // Dynamic high-speed FOV: realistic cockpit FOV for fixed-wing/jets, wide-angle FOV for quadcopters
+    const baseFov = clamp(this.settings.fov, 85, 120);
+    const targetFov = this.isFixedWingActive
+      ? clamp(clamp(baseFov, 74, 88) + clamp((speedKmh - 260) / 380, 0, 1) * 5.0, 74, 93)
+      : clamp(
+          baseFov +
+            clamp(speedKmh / 120, 0, 1) * 2.5 +
+            Math.pow(clamp((speedKmh - 120) / 145, 0, 1), 0.85) * 7.5,
+          85,
+          132
+        );
+
+    const fovAlpha = 1 - Math.exp(-8 * dt);
+    this.currentFov += (targetFov - this.currentFov) * fovAlpha;
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.04) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    // Subtle g-force / angular inertia reaction (stabilized further in GoPro & fixed-wing cockpit mode)
+    const inputScale = this.replay.isActive()
+      ? 0
+      : this.isFixedWingActive
+        ? 0.25
+        : isGoPro
+          ? 0.45
+          : 1.0;
+    const targetDynPitch = -this.latestInput.pitch * 0.04 * inputScale;
+    const targetDynRoll = -this.latestInput.roll * 0.03 * inputScale;
+    const dynAlpha = 1 - Math.exp(-10 * dt);
+    this.dynPitchOffset += (targetDynPitch - this.dynPitchOffset) * dynAlpha;
+    this.dynRollOffset += (targetDynRoll - this.dynRollOffset) * dynAlpha;
+
+    const shakeFactor = this.isFixedWingActive ? 0.16 : isGoPro ? 0.22 : 1.0;
+    const totalShake = (this.cameraShake + propwash * 0.16) * shakeFactor;
+    const shakeMag = totalShake * 0.045; // Kept compact relative to airframe/cockpit framing
+    this.shakeOffset.set(
+      (Math.random() - 0.5) * shakeMag,
+      (Math.random() - 0.5) * shakeMag,
+      (Math.random() - 0.5) * shakeMag
+    );
+
+    const shakeRoll = (Math.random() - 0.5) * totalShake * 0.12;
+    const shakePitch = (Math.random() - 0.5) * totalShake * 0.09;
+
+    // Cockpit anchor for fixed-wing aircraft, or Prop-in-View anchor for quadcopters
+    const fixedWingOffset = this.isFixedWingActive
+      ? FIXED_WING_COCKPIT_OFFSETS[this.aircraftId]
+      : undefined;
+    if (fixedWingOffset) {
+      this.anchorWorld
+        .set(fixedWingOffset[0], fixedWingOffset[1], fixedWingOffset[2])
+        .applyQuaternion(droneQuat);
+    } else if (this.droneModel) {
+      this.anchorWorld.copy(this.droneModel.fpvCameraAnchor).applyQuaternion(droneQuat);
+    } else {
+      this.anchorWorld.set(0, 0.044, 0.018).applyQuaternion(droneQuat);
+    }
+
+    // Straight-ahead level view (0°) in fixed-wing cockpit so HUD/CCIP align with windscreen
+    const tiltRad = this.isFixedWingActive
+      ? 0
+      : THREE.MathUtils.degToRad(clamp(this.settings.cameraTiltDeg ?? 30, 0, 60));
+    this.camEuler.set(
+      tiltRad + this.dynPitchOffset + shakePitch,
+      0,
+      this.dynRollOffset + shakeRoll,
+      'YXZ'
+    );
+    this.camOffsetQuat.setFromEuler(this.camEuler);
+
+    this.camera.up.set(0, 1, 0);
+    this.camera.position.copy(dronePos).add(this.anchorWorld).add(this.shakeOffset);
+    this.camera.quaternion.copy(droneQuat).multiply(this.camOffsetQuat);
+  }
+
+  private updateChaseCamera(
+    dt: number,
+    dronePos: THREE.Vector3,
+    droneQuat: THREE.Quaternion,
+    speedKmh: number
+  ): void {
+    const chaseDist = this.droneModel?.chaseDistance ?? 1.35;
+    const chaseH = this.droneModel?.chaseHeight ?? 0.45;
+    const minDist = chaseDist * 0.55;
+    const maxDist = chaseDist * 1.55;
+    const lookAhead = this.isFixedWingActive ? chaseDist * 0.35 : 0.18;
+
+    this.chaseDesiredPos.set(0, chaseH, chaseDist).applyQuaternion(droneQuat);
+    this.chaseDesiredPos.y += this.isFixedWingActive ? 1.2 : 0.14;
+    this.chaseDesiredPos.add(dronePos);
+    this.chaseDesiredPos.y = Math.max(this.isFixedWingActive ? 2.5 : 0.35, this.chaseDesiredPos.y);
+
+    if (!this.chaseInitialized) {
+      this.chaseCamPos.copy(this.chaseDesiredPos);
+    } else {
+      const posAlpha = 1 - Math.exp(-(this.isFixedWingActive ? 10 : 16) * dt);
+      this.chaseCamPos.lerp(this.chaseDesiredPos, posAlpha);
+
+      const dx = this.chaseCamPos.x - dronePos.x;
+      const dy = this.chaseCamPos.y - dronePos.y;
+      const dz = this.chaseCamPos.z - dronePos.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > maxDist) {
+        const s = maxDist / dist;
+        this.chaseCamPos.set(
+          dronePos.x + dx * s,
+          Math.max(this.isFixedWingActive ? 2.5 : 0.35, dronePos.y + dy * s),
+          dronePos.z + dz * s
+        );
+      } else if (dist < minDist && dist > 0.001) {
+        const s = minDist / dist;
+        this.chaseCamPos.set(
+          dronePos.x + dx * s,
+          Math.max(this.isFixedWingActive ? 2.5 : 0.35, dronePos.y + dy * s),
+          dronePos.z + dz * s
+        );
+      }
+    }
+
+    // Prevent 3rd-person chase camera from clipping inside sloped mountains, piers, or buildings
+    const camDx = this.chaseCamPos.x - dronePos.x;
+    const camDy = this.chaseCamPos.y - dronePos.y;
+    const camDz = this.chaseCamPos.z - dronePos.z;
+    const camDist = Math.hypot(camDx, camDy, camDz);
+    if (camDist > 0.05) {
+      const invDist = 1 / camDist;
+      const hitToi = this.physics.castRay(
+        dronePos,
+        { x: camDx * invDist, y: camDy * invDist, z: camDz * invDist },
+        camDist + 0.5
+      );
+      if (hitToi !== null && hitToi < camDist + 0.35) {
+        const clampedDist = Math.max(this.isFixedWingActive ? 3.5 : 0.45, hitToi - 0.4);
+        this.chaseCamPos.set(
+          dronePos.x + camDx * invDist * clampedDist,
+          dronePos.y + camDy * invDist * clampedDist,
+          dronePos.z + camDz * invDist * clampedDist
+        );
+      }
+    }
+    const groundProbeY = this.chaseCamPos.y + 4.0;
+    const downToi = this.physics.castRay(
+      { x: this.chaseCamPos.x, y: groundProbeY, z: this.chaseCamPos.z },
+      { x: 0, y: -1, z: 0 },
+      4.6
+    );
+    if (downToi !== null) {
+      const minClearY = groundProbeY - downToi + (this.isFixedWingActive ? 1.4 : 0.45);
+      if (this.chaseCamPos.y < minClearY) {
+        this.chaseCamPos.y = minClearY;
+      }
+    }
+
+    this.chaseLookTarget.set(0, this.isFixedWingActive ? 0.5 : 0.04, -lookAhead).applyQuaternion(droneQuat).add(dronePos);
+
+    // Blend drone local +Y with world +Y so flips/dives track smoothly without gimbal-lock spin
+    this.chaseUp.set(0, 1, 0).applyQuaternion(droneQuat);
+    this.chaseUp.y += 0.65;
+    if (this.chaseUp.lengthSq() < 0.001) {
+      this.chaseUp.set(0, 1, 0);
+    } else {
+      this.chaseUp.normalize();
+    }
+
+    this.chaseMatrix.lookAt(this.chaseCamPos, this.chaseLookTarget, this.chaseUp);
+    this.chaseTargetQuat.setFromRotationMatrix(this.chaseMatrix);
+
+    if (!this.chaseInitialized) {
+      this.chaseCamQuat.copy(this.chaseTargetQuat);
+      this.chaseInitialized = true;
+    } else {
+      const rotAlpha = 1 - Math.exp(-28 * dt);
+      this.chaseCamQuat.slerp(this.chaseTargetQuat, rotAlpha);
+    }
+
+    const targetFov = 72 + clamp((speedKmh - 100) / 160, 0, 1) * 7;
+    const fovAlpha = 1 - Math.exp(-7 * dt);
+    this.currentFov += (targetFov - this.currentFov) * fovAlpha;
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.camera.position.copy(this.chaseCamPos);
+    this.camera.quaternion.copy(this.chaseCamQuat);
+  }
+
+  private updateLosCamera(dt: number, dronePos: THREE.Vector3): void {
+    // Fixed ground/spawn observer tripod camera tracking the drone (Line-of-Sight)
+    this.losPos.set(
+      this.activeSpawnPoint.x + 2.5,
+      Math.max(1.8, this.activeSpawnPoint.y - 1.0),
+      this.activeSpawnPoint.z + 4.5
+    );
+
+    const dist = this.losPos.distanceTo(dronePos);
+    if (dist < 0.4) {
+      this.losPos.z += 1.5;
+    }
+
+    // Gentle dynamic telephoto zoom as the 0.35m quad flies far away
+    const targetFov = clamp(65 - Math.max(0, dist - 25) * 0.22, 20, 65);
+    const fovAlpha = 1 - Math.exp(-6 * dt);
+    this.currentFov += (targetFov - this.currentFov) * fovAlpha;
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.camera.up.set(0, 1, 0);
+    this.camera.position.copy(this.losPos);
+    this.camera.lookAt(dronePos);
+  }
+
+  private render(): void {
+    const flirActive = this.flirEnabled && (this.cameraMode === 'gimbal' || this.aircraftId === 'mq9_reaper');
+    const useComposer =
+      this.composer !== null &&
+      ((!this.replayExportActive && this.settings.bloomEnabled) ||
+        flirActive ||
+        (this.cameraMode === 'fpv' && !this.isFixedWingActive && this.settings.lensDistortion > 0.005));
+
+    if (useComposer && this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    if (this.replayExportActive && !this.replayOfflineExporting) {
+      if (this.currentReplayFrame) {
+        this.compositeExportFrame(this.currentReplayFrame, this.replayLastPlaybackTime);
+      }
+      if (this.replayExportVideoTrack?.requestFrame) {
+        this.replayExportVideoTrack.requestFrame();
+      }
+    }
+  }
+
+  private computeFpmTelemetry(
+    vel: THREE.Vector3,
+    aircraftQuat: THREE.Quaternion
+  ): FpmTelemetry {
+    const speed = vel.length();
+    if (speed < 1.5) {
+      return { azDeg: 0, elDeg: 0, climbDeg: 0, sideslipDeg: 0 };
+    }
+    const blend = clamp((speed - 1.5) / 4.0, 0, 1);
+
+    this.fpmInvQuat.copy(aircraftQuat).invert();
+    this.fpmBodyVel.copy(vel).applyQuaternion(this.fpmInvQuat);
+    const sideslipDeg =
+      THREE.MathUtils.radToDeg(
+        Math.atan2(this.fpmBodyVel.x, Math.max(2.0, -this.fpmBodyVel.z))
+      ) * blend;
+
+    const horizSpeed = Math.max(1.0, Math.hypot(vel.x, vel.z));
+    const climbDeg = THREE.MathUtils.radToDeg(Math.atan2(vel.y, horizSpeed)) * blend;
+
+    this.fpmInvQuat.copy(this.camera.quaternion).invert();
+    this.fpmCamVel.copy(vel).applyQuaternion(this.fpmInvQuat);
+    const denom = Math.max(1.0, speed * 0.35, -this.fpmCamVel.z);
+    const camAzDeg = THREE.MathUtils.radToDeg(Math.atan2(this.fpmCamVel.x, denom)) * blend;
+    const camElDeg = THREE.MathUtils.radToDeg(Math.atan2(this.fpmCamVel.y, denom)) * blend;
+
+    const azDeg = camAzDeg;
+    const elDeg = this.cameraMode === 'chase' ? climbDeg : camElDeg;
+
+    return {
+      azDeg: Math.round(azDeg * 100) / 100,
+      elDeg: Math.round(elDeg * 100) / 100,
+      climbDeg: Math.round(climbDeg * 100) / 100,
+      sideslipDeg: Math.round(sideslipDeg * 100) / 100,
+    };
+  }
+
+  private buildReplayTelemetry(
+    f: InterpolatedReplayFrame,
+    replayTimeSec: number
+  ): TelemetryData {
+    const baseReplayState = this.replay.getState();
+    const replayState = {
+      ...baseReplayState,
+      currentTimeSec: Math.round(replayTimeSec * 100) / 100,
+      exportState: {
+        recording: this.replayExportActive,
+        quality: this.replayExportQuality,
+        format: this.replayExportFormat,
+        progress: this.replayExportActive ? clamp(this.replayExportProgress, 0, 1) : 0,
+        error: this.replayExportError,
+      },
+    };
+    const tiltDeg = clamp(this.settings.cameraTiltDeg ?? 30, 0, 60);
+    const absReplayTime = this.replay.getWindowStartSec() + replayTimeSec;
+    const targetCounts = this.kamikaze.getReplayTargetCountsAt(absReplayTime);
+
+    const kamikazeTelemetry =
+      this.mode === 'kamikaze'
+        ? {
+            ...this.kamikaze.getTelemetry(f.position, f.quaternion),
+            targetCount: targetCounts.total,
+            destroyedCount: Math.max(f.kamikazeDestroyed, targetCounts.destroyed),
+            dronesRemaining: f.kamikazeDronesRem,
+            dronesTotal: this.kamikazeDronesTotal,
+            respawning: !f.droneVisible,
+            missionOutcome: this.kamikazeMissionOutcome,
+          }
+        : undefined;
+
+    const sihaTelemetry =
+      this.mode === 'siha' || this.mode === 'jet' || this.isFixedWingActive
+        ? {
+            ...this.kamikaze.getSihaTelemetry(
+              f.position,
+              f.quaternion,
+              this.cameraMode === 'gimbal'
+            ),
+            targetsRemaining: targetCounts.remaining,
+            targetsTotal: targetCounts.total,
+            destroyedCount: Math.max(f.sihaDestroyed, targetCounts.destroyed),
+          }
+        : undefined;
+
+    const aircraftTelemetry = this.isFixedWingActive
+      ? {
+          aircraftId: this.aircraftId,
+          airspeedKts: Math.round(f.airspeedKts),
+          mach: Math.round(f.mach * 100) / 100,
+          aoaDeg: Math.round(f.aoaDeg * 10) / 10,
+          gForce: Math.round(f.gForce * 10) / 10,
+          stallWarning: f.stallWarning,
+          afterburnerPct: Math.round(f.afterburner * 100),
+          sihaFlightMode: f.sihaFlightMode,
+          gimbalZoom: this.gimbalZoom,
+          flirEnabled: this.flirEnabled,
+          laserActive: f.laserActive,
+          laserTargetDistM: Math.round(f.laserDistM),
+          fpm: this.computeFpmTelemetry(f.velocity, f.quaternion),
+          ...this.ballistics.getWeaponsForReplay(
+            f.activeWeaponIdx,
+            [f.ammo0, f.ammo1, f.ammo2],
+            this.camera
+          ),
+        }
+      : undefined;
+
+    return {
+      speedKmh: Math.round(f.speedKmh * 10) / 10,
+      altitudeM: Math.round(f.altitudeM * 10) / 10,
+      throttlePct: Math.round(f.throttle * 100),
+      pitchDeg: Math.round(f.pitchDeg * 10) / 10,
+      rollDeg: Math.round(f.rollDeg * 10) / 10,
+      headingDeg: this.isFixedWingActive
+        ? Math.round(f.headingDeg * 10) / 10
+        : Math.round(f.headingDeg),
+      healthPct: Math.round(this.controller.getHealthPct()),
+      signalPct: Math.round(this.controller.getSignalPct()),
+      staticIntensity: 0,
+      flightTimeSec: replayTimeSec,
+      mode: this.mode,
+      difficulty: this.difficulty,
+      flightMode: f.flightMode,
+      mapName: this.currentMapName,
+      motorsArmed: f.motorsArmed,
+      pointerLocked: this.input.isPointerLocked(),
+      gamepadConnected: this.latestInput.gamepadConnected,
+      lastImpactStrength: 0,
+      statusBanner: this.statusBannerTimer > 0 ? this.statusBanner : undefined,
+      headlightOn: this.headlightOn,
+      lightingPreset: this.settings.lightingPreset ?? 'daylight',
+      droneProfile: this.settings.droneProfile,
+      propwashIntensity: 0,
+      cameraMode: this.cameraMode,
+      cameraTiltDeg: tiltDeg,
+      replay: replayState,
+      kamikaze: kamikazeTelemetry,
+      siha: sihaTelemetry,
+      aircraftId: this.aircraftId,
+      aircraft: aircraftTelemetry,
+    };
+  }
+
+  private emitTelemetryNow(): void {
+    const baseReplayState = this.replay.getState();
+    if (baseReplayState.active && this.currentReplayFrame) {
+      this.callbacks.onTelemetry(
+        this.buildReplayTelemetry(this.currentReplayFrame, this.replay.getPlaybackTimeSec())
+      );
+      return;
+    }
+
+    const replayState = {
+      ...baseReplayState,
+      exportState: {
+        recording: this.replayExportActive,
+        quality: this.replayExportQuality,
+        format: this.replayExportFormat,
+        progress: this.replayExportActive ? clamp(this.replayExportProgress, 0, 1) : 0,
+        error: this.replayExportError,
+      },
+    };
+    const tiltDeg = clamp(this.settings.cameraTiltDeg ?? 30, 0, 60);
+    const livePose = this.physics.getDronePose();
+    const kamikazeTelemetry =
+      this.mode === 'kamikaze'
+        ? {
+            ...this.kamikaze.getTelemetry(livePose.position, livePose.quaternion),
+            dronesRemaining: this.kamikazeDronesRemaining,
+            dronesTotal: this.kamikazeDronesTotal,
+            respawning: this.kamikazeRespawnCamTimer > 0,
+            missionOutcome: this.kamikazeMissionOutcome,
+          }
+        : undefined;
+    const sihaTelemetry =
+      this.mode === 'siha' || this.mode === 'jet' || this.isFixedWingActive
+        ? this.kamikaze.getSihaTelemetry(
+            livePose.position,
+            livePose.quaternion,
+            this.cameraMode === 'gimbal'
+          )
+        : undefined;
+    const fwSnap = this.isFixedWingActive ? this.fixedWing.getTelemetrySnapshot() : undefined;
+    const balSnap = this.isFixedWingActive ? this.ballistics.getTelemetry(this.camera) : undefined;
+    const aircraftTelemetry = fwSnap && balSnap
+      ? {
+          aircraftId: this.aircraftId,
+          ...fwSnap,
+          gimbalZoom: this.gimbalZoom,
+          flirEnabled: this.flirEnabled,
+          laserActive: this.cameraMode === 'gimbal' && this.laserEnabled && this.laserTargetDistM > 0,
+          laserTargetDistM: this.laserTargetDistM,
+          fpm: this.computeFpmTelemetry(livePose.linvel, livePose.quaternion),
+          ...balSnap,
+        }
+      : undefined;
+
+    const telemetry = this.controller.buildTelemetry(
+      this.physics,
+      this.latestInput,
+      this.currentMapName,
+      this.headlightOn,
+      this.settings.lightingPreset ?? 'daylight',
+      this.cameraMode,
+      tiltDeg,
+      replayState
+    );
+    telemetry.difficulty = this.difficulty;
+    telemetry.kamikaze = kamikazeTelemetry;
+    telemetry.siha = sihaTelemetry;
+    telemetry.aircraftId = this.aircraftId;
+    telemetry.aircraft = aircraftTelemetry;
+    if (this.isFixedWingActive) {
+      telemetry.throttlePct = Math.round(this.fixedWing.getThrottle() * 100);
+      telemetry.flightTimeSec = this.fixedWing.getFlightTimeSec();
+      telemetry.headingDeg =
+        Math.round(this.controller.computeEulerAnglesDeg(livePose.quaternion).headingDeg * 10) / 10;
+    }
+    telemetry.statusBanner = this.statusBannerTimer > 0 ? this.statusBanner : undefined;
+    this.callbacks.onTelemetry(telemetry);
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+
+    if (this.replayExportActive) {
+      this.finishReplayExport(true);
+    }
+
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+
+    window.removeEventListener('resize', this.boundResize);
+
+    this.input.detach();
+    this.audio.dispose();
+    this.physics.dispose();
+    this.ballistics.dispose();
+    this.kamikaze.dispose();
+    this.currentMap?.dispose();
+    this.currentMap = null;
+
+    if (this.droneModel) {
+      this.scene.remove(this.droneModel.root);
+      this.droneModel.dispose();
+      this.droneModel = null;
+    }
+
+    this.scene.remove(this.headlight);
+    this.scene.remove(this.headlightTarget);
+    this.headlight.dispose();
+
+    this.scene.environment = null;
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
+    this.pmremGenerator?.dispose();
+    this.pmremGenerator = null;
+
+    this.bloomPass?.dispose();
+    this.lensPass?.dispose();
+    this.composer?.dispose();
+    this.composer = null;
+    this.bloomPass = null;
+    this.lensPass = null;
+
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentElement === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}
+
+export default FpvEngine;
