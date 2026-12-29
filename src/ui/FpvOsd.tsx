@@ -7,15 +7,19 @@ import {
   type ReplayExportQuality,
   type TelemetryData,
 } from '../engine/types';
+import type { InputManager } from '../engine/InputManager';
 import { BaseHud } from './hud/BaseHud';
 import { FpvAnalogOverlay, FpvHud } from './hud/FpvHud';
 import { SihaGimbalOverlay, SihaHud } from './hud/SihaHud';
 import { JetHud } from './hud/JetHud';
 import type { ShortcutDockGroup } from './hud/ShortcutDock';
+import { useIsTouchDevice } from './OrientationGuard';
+import { TouchControls } from './TouchControls';
 
 interface FpvOsdProps {
   telemetry: TelemetryData;
   phase: GamePhase;
+  inputManager?: InputManager | null;
   onRequestPointerLock: () => void;
   onToggleReplayPause: () => void;
   onExitReplay: () => void;
@@ -31,6 +35,7 @@ interface FpvOsdProps {
 export function FpvOsd({
   telemetry,
   phase,
+  inputManager = null,
   onRequestPointerLock,
   onToggleReplayPause,
   onExitReplay,
@@ -47,8 +52,9 @@ export function FpvOsd({
   const isFpvCam = cameraMode === 'fpv';
   const isGoPro = cameraMode === 'gopro';
   const isGimbal = cameraMode === 'gimbal';
+  const isTouchDevice = useIsTouchDevice();
   const isReplay = Boolean(telemetry.replay?.active);
-  const canLockPointer = phase === 'playing' && !isReplay && !telemetry.pointerLocked;
+  const canLockPointer = !isTouchDevice && phase === 'playing' && !isReplay && !telemetry.pointerLocked;
 
   const aircraftId = telemetry.aircraftId ?? 'drone';
   const isJetMode = telemetry.mode === 'jet' || aircraftId === 'f16c' || aircraftId === 'f22a' || aircraftId === 'a10c';
@@ -346,6 +352,8 @@ export function FpvOsd({
         showShortcuts={showShortcuts}
         onToggleShortcuts={() => setShowShortcuts((prev) => !prev)}
         shortcutGroups={shortcutGroups}
+        isTouchDevice={isTouchDevice}
+        hideShortcutDock={isTouchDevice && !showShortcuts}
       >
         {isSihaMode ? (
           <SihaHud telemetry={telemetry} />
@@ -355,6 +363,12 @@ export function FpvOsd({
           <FpvHud telemetry={telemetry} isFpv={isFpvCam} isReplay={isReplay} />
         )}
       </BaseHud>
+
+      <TouchControls
+        inputManager={inputManager}
+        telemetry={telemetry}
+        phase={phase}
+      />
     </div>
   );
 }
