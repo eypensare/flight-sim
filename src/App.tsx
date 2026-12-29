@@ -181,6 +181,8 @@ function saveSettings(settings: GameSettings): void {
 export interface FlightStats {
   peakSpeedKmh: number;
   maxAltitudeM: number;
+  maxG: number;
+  peakMach: number;
 }
 
 export function App(): React.ReactElement {
@@ -196,6 +198,8 @@ export function App(): React.ReactElement {
   const [flightStats, setFlightStats] = useState<FlightStats>({
     peakSpeedKmh: 0,
     maxAltitudeM: 0,
+    maxG: 1.0,
+    peakMach: 0,
   });
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [initError, setInitError] = useState<string | null>(null);
@@ -239,14 +243,28 @@ export function App(): React.ReactElement {
           saveSettings(synced);
         }
         if (phaseRef.current === 'playing' && !data.replay?.active) {
+          const curG = Math.max(
+            1.0,
+            data.aircraft?.gForce ?? 1.0,
+            data.aircraft?.maxG ?? 1.0,
+            data.maxGForce ?? 1.0
+          );
+          const curMach = Math.max(
+            data.aircraft?.mach ?? 0,
+            data.aircraft?.peakMach ?? 0
+          );
           setFlightStats((prev) => {
             if (
               data.speedKmh > prev.peakSpeedKmh ||
-              data.altitudeM > prev.maxAltitudeM
+              data.altitudeM > prev.maxAltitudeM ||
+              curG > prev.maxG ||
+              curMach > prev.peakMach
             ) {
               return {
                 peakSpeedKmh: Math.max(prev.peakSpeedKmh, data.speedKmh),
                 maxAltitudeM: Math.max(prev.maxAltitudeM, data.altitudeM),
+                maxG: Math.max(prev.maxG, curG),
+                peakMach: Math.max(prev.peakMach, curMach),
               };
             }
             return prev;
@@ -271,7 +289,7 @@ export function App(): React.ReactElement {
       },
       onRestart: () => {
         if (cancelled) return;
-        setFlightStats({ peakSpeedKmh: 0, maxAltitudeM: 0 });
+        setFlightStats({ peakSpeedKmh: 0, maxAltitudeM: 0, maxG: 1.0, peakMach: 0 });
       },
     });
 
@@ -371,7 +389,7 @@ export function App(): React.ReactElement {
       const engine = engineRef.current;
       if (!engine) return;
       setMapLoadError(null);
-      setFlightStats({ peakSpeedKmh: 0, maxAltitudeM: 0 });
+      setFlightStats({ peakSpeedKmh: 0, maxAltitudeM: 0, maxG: 1.0, peakMach: 0 });
       if (settingsRef.current.difficulty !== difficulty) {
         const next: GameSettings = { ...settingsRef.current, difficulty };
         settingsRef.current = next;
@@ -412,7 +430,7 @@ export function App(): React.ReactElement {
   }, []);
 
   const handleRestart = useCallback(() => {
-    setFlightStats({ peakSpeedKmh: 0, maxAltitudeM: 0 });
+    setFlightStats({ peakSpeedKmh: 0, maxAltitudeM: 0, maxG: 1.0, peakMach: 0 });
     engineRef.current?.restart();
   }, []);
 
