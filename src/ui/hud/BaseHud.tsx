@@ -49,6 +49,8 @@ interface BaseHudProps {
   isGoPro: boolean;
   hideTopRightCompass?: boolean;
   minimalCorners?: boolean;
+  hideShortcutDock?: boolean;
+  isTouchDevice?: boolean;
   modeTag: string;
   accentTagClass?: string;
   topCenterExtra?: React.ReactNode;
@@ -76,6 +78,8 @@ export function BaseHud({
   isGoPro,
   hideTopRightCompass = false,
   minimalCorners = false,
+  hideShortcutDock = false,
+  isTouchDevice = false,
   modeTag,
   accentTagClass = 'border-white/15 bg-black/40 text-zinc-300',
   topCenterExtra,
@@ -316,15 +320,19 @@ export function BaseHud({
         </div>
       ) : (
         !isGoPro && (
-          <div className="flex flex-wrap items-end justify-between gap-3 text-xs sm:text-sm tracking-wider">
+          <div
+            className={`flex flex-wrap items-end gap-3 text-xs sm:text-sm tracking-wider ${
+              isTouchDevice ? 'justify-center' : 'justify-between'
+            }`}
+          >
             <div className="flex items-center gap-4 sm:gap-6">{bottomLeft}</div>
-            <div />
+            {!isTouchDevice && <div />}
           </div>
         )
       )}
 
       {/* Bottom-Center Collapsible Shortcut Dock */}
-      {!isReplay && !isGoPro && (
+      {!isReplay && !isGoPro && !hideShortcutDock && (
         <ShortcutDock
           open={showShortcuts}
           onToggle={onToggleShortcuts}
