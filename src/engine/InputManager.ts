@@ -37,6 +37,8 @@ export interface InputCallbacks {
   onCycleWeapon?: () => void;
   onSelectWeaponSlot?: (index: number) => void;
   onDropBomb?: () => void;
+  onToggleHud?: () => void;
+  onWheelZoom?: (deltaY: number) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onUserGesture?: () => void;
 }
@@ -79,6 +81,9 @@ export class InputManager {
   private holdInitialThrottle = 0.58;
   private gamepadThrottleActive = false;
   private mouseFireHeld = false;
+  private freeLookHeld = false;
+  private pendingFreeLookX = 0;
+  private pendingFreeLookY = 0;
   private lastGimbalDx = 0;
   private lastGimbalDy = 0;
 
@@ -118,6 +123,9 @@ export class InputManager {
       this.pendingMouseY = 0;
       this.mouseRoll = 0;
       this.mousePitch = 0;
+      this.freeLookHeld = false;
+      this.pendingFreeLookX = 0;
+      this.pendingFreeLookY = 0;
     }
   }
 
@@ -155,6 +163,9 @@ export class InputManager {
     this.mouseRoll = 0;
     this.mousePitch = 0;
     this.mouseFireHeld = false;
+    this.freeLookHeld = false;
+    this.pendingFreeLookX = 0;
+    this.pendingFreeLookY = 0;
     this.lastGimbalDx = 0;
     this.lastGimbalDy = 0;
     this.gamepadThrottleActive = false;
@@ -176,6 +187,9 @@ export class InputManager {
     this.mouseRoll = 0;
     this.mousePitch = 0;
     this.mouseFireHeld = false;
+    this.freeLookHeld = false;
+    this.pendingFreeLookX = 0;
+    this.pendingFreeLookY = 0;
     this.lastGimbalDx = 0;
     this.lastGimbalDy = 0;
     this.gamepadThrottleActive = false;
@@ -193,7 +207,7 @@ export class InputManager {
     window.addEventListener('blur', this.boundBlur);
     document.addEventListener('pointerlockchange', this.boundPointerLockChange);
     canvas.addEventListener('mousedown', this.boundMouseDown);
-    canvas.addEventListener('wheel', this.boundWheel, { passive: true });
+    canvas.addEventListener('wheel', this.boundWheel, { passive: false });
     canvas.addEventListener('contextmenu', this.boundContextMenu);
   }
 
@@ -211,6 +225,9 @@ export class InputManager {
     }
     this.exitPointerLock();
     this.canvas = null;
+    this.freeLookHeld = false;
+    this.pendingFreeLookX = 0;
+    this.pendingFreeLookY = 0;
     this.keys.clear();
   }
 
@@ -245,23 +262,33 @@ export class InputManager {
     return this.pointerLocked;
   }
 
+  public isFreeLookActive(): boolean {
+    return this.freeLookHeld;
+  }
+
+  public consumeFreeLookDelta(): { dx: number; dy: number } {
+    const dx = this.pendingFreeLookX;
+    const dy = this.pendingFreeLookY;
+    this.pendingFreeLookX = 0;
+    this.pendingFreeLookY = 0;
+    return { dx, dy };
+  }
+
   private handleContextMenu(e: MouseEvent): void {
-    if (this.isPlaying) {
-      e.preventDefault();
-    }
+    e.preventDefault();
   }
 
   private handleMouseDown(e: MouseEvent): void {
     this.callbacks.onUserGesture?.();
-    if (!this.isPlaying || this.isReplayActive) return;
+    if (!this.isPlaying) return;
 
     if (e.button === 2) {
       e.preventDefault();
-      if (this.platformCategory === 'siha') {
-        this.callbacks.onToggleGimbal?.();
-      }
+      this.freeLookHeld = true;
       return;
     }
+
+    if (this.isReplayActive) return;
 
     if (e.button === 0) {
       if (!this.pointerLocked) {
@@ -276,12 +303,15 @@ export class InputManager {
   private handleMouseUp(e: MouseEvent): void {
     if (e.button === 0) {
       this.mouseFireHeld = false;
+    } else if (e.button === 2) {
+      this.freeLookHeld = false;
     }
   }
 
-  private handleWheel(): void {
-    if (this.isPlaying && !this.isReplayActive && this.platformCategory === 'siha') {
-      this.callbacks.onCycleGimbalZoom?.();
+  private handleWheel(e: WheelEvent): void {
+    if (this.isPlaying) {
+      e.preventDefault();
+      this.callbacks.onWheelZoom?.(e.deltaY);
     }
   }
 
@@ -298,18 +328,24 @@ export class InputManager {
 
     this.callbacks.onUserGesture?.();
 
-    // Prevent arrow keys / space from scrolling
+    // Prevent arrow keys / space / F1 from scrolling or opening browser help
     if (
       e.code === 'ArrowUp' ||
       e.code === 'ArrowDown' ||
       e.code === 'ArrowLeft' ||
       e.code === 'ArrowRight' ||
-      e.code === 'Space'
+      e.code === 'Space' ||
+      e.code === 'F1'
     ) {
       e.preventDefault();
     }
 
     if (!e.repeat) {
+      if ((e.code === 'F1' || e.code === 'KeyY') && this.isPlaying) {
+        e.preventDefault();
+        this.callbacks.onToggleHud?.();
+        return;
+      }
       if (e.code === 'KeyR') {
         this.callbacks.onRestart?.();
         return;
@@ -340,16 +376,8 @@ export class InputManager {
         }
         return;
       }
-      if (e.code === 'KeyV' && this.isPlaying) {
-        if (this.platformCategory === 'siha') {
-          this.callbacks.onCycleGimbalZoom?.();
-        }
-        return;
-      }
-      if (e.code === 'KeyY' && this.isPlaying) {
-        if (this.platformCategory === 'siha') {
-          this.callbacks.onToggleLaser?.();
-        }
+      if ((e.code === 'KeyC' || e.code === 'KeyV') && this.isPlaying) {
+        this.callbacks.onCycleCamera?.();
         return;
       }
       if (e.code === 'KeyQ' && this.isPlaying) {
@@ -382,18 +410,18 @@ export class InputManager {
         }
         return;
       }
-      if (e.code === 'KeyC' && this.isPlaying) {
-        this.callbacks.onCycleCamera?.();
-        return;
-      }
       if (e.code === 'KeyZ' && this.isPlaying) {
-        if (this.platformCategory === 'fpv' || this.platformCategory === 'kamikaze') {
+        if (this.platformCategory === 'siha') {
+          this.callbacks.onCycleGimbalZoom?.();
+        } else if (this.platformCategory === 'fpv' || this.platformCategory === 'kamikaze') {
           this.callbacks.onAdjustCameraTilt?.(-5);
         }
         return;
       }
       if (e.code === 'KeyX' && this.isPlaying) {
-        if (this.platformCategory === 'fpv' || this.platformCategory === 'kamikaze') {
+        if (this.platformCategory === 'siha') {
+          this.callbacks.onToggleLaser?.();
+        } else if (this.platformCategory === 'fpv' || this.platformCategory === 'kamikaze') {
           this.callbacks.onAdjustCameraTilt?.(5);
         }
         return;
@@ -432,9 +460,15 @@ export class InputManager {
   }
 
   private handleMouseMove(e: MouseEvent): void {
-    if (!this.pointerLocked || !this.isPlaying) return;
+    if (!this.isPlaying) return;
     const dx = clamp(e.movementX, -120, 120);
     const dy = clamp(e.movementY, -120, 120);
+    if (this.freeLookHeld) {
+      this.pendingFreeLookX += dx;
+      this.pendingFreeLookY += dy;
+      return;
+    }
+    if (!this.pointerLocked) return;
     this.pendingMouseX += dx;
     this.pendingMouseY += dy;
   }
@@ -465,6 +499,9 @@ export class InputManager {
     this.mouseRoll = 0;
     this.mousePitch = 0;
     this.mouseFireHeld = false;
+    this.freeLookHeld = false;
+    this.pendingFreeLookX = 0;
+    this.pendingFreeLookY = 0;
   }
 
   private pollGamepad(): {
