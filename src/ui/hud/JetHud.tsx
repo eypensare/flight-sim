@@ -28,6 +28,12 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+function formatPinDistance(distM: number): string {
+  const safe = Math.max(0, distM);
+  if (safe >= 1000) return `${(safe / 1000).toFixed(1)}km`;
+  return `${Math.round(safe)}m`;
+}
+
 function getCardinalShort(deg: number): string {
   const norm = ((deg % 360) + 360) % 360;
   if (norm === 0) return 'N';
@@ -149,10 +155,10 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
   const ccipY = ac?.ccipScreen?.y ?? 50;
   const ccipInRange = Boolean(ac?.ccipScreen?.inRange);
 
-  // Stage geometry (~50% center cone)
+  // Stage geometry (~50% center cone, exact boresight center at 50% / 50%)
   const stageW = Math.min(viewport.w * 0.92, Math.max(500, viewport.w * 0.50));
   const stageH = stageW * (VIEW_H / VIEW_W);
-  const centerYPct = isCockpit ? 44 : 50;
+  const centerYPct = 50;
 
   // Heading ticks (±35° smoothly scrolled along top elliptical crown)
   const hdgBase = Math.floor(normHeading / 5) * 5;
@@ -165,13 +171,23 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
     }
   }
 
-  // Target bearing marker riding the elliptical Y-axis arc
+  // Gray Zone Warfare tactical target waypoint pin riding upper edge of the elliptical compass arc
   const hasTargetBearing = Boolean(siha && siha.targetsRemaining > 0);
-  const bearingThetaDeg = hasTargetBearing && siha ? (clamp(siha.bearingDeg, -35, 35) / 35) * 46 : 0;
+  const rawBearingDeg = siha?.bearingDeg ?? 0;
+  const bearingInArc = Math.abs(rawBearingDeg) <= 35;
+  const clampedBearingDeg = clamp(rawBearingDeg, -35, 35);
+  const bearingThetaDeg = hasTargetBearing ? (clampedBearingDeg / 35) * 46 : 0;
   const bearingRad = (bearingThetaDeg * Math.PI) / 180;
-  const bearingX = (CAGE_RX - 5) * Math.sin(bearingRad);
-  const bearingY = -(CAGE_RY - 5) * Math.cos(bearingRad);
-  const bearingInArc = Boolean(siha && Math.abs(siha.bearingDeg) <= 35);
+  const bearingArcX = CAGE_RX * Math.sin(bearingRad);
+  const bearingArcY = -CAGE_RY * Math.cos(bearingRad);
+  const [bearingNx, bearingNy] = ellipseOutwardNormal(CAGE_RX, CAGE_RY, bearingRad, false);
+  const centerAvoid = Math.max(0, 1 - Math.abs(bearingThetaDeg) / 13) * 12;
+  const pinLabelDist = 23 + centerAvoid;
+  const pinLabelX = bearingArcX + bearingNx * pinLabelDist;
+  const pinLabelY = bearingArcY + bearingNy * pinLabelDist;
+  const pinDistText = hasTargetBearing && siha ? formatPinDistance(siha.distanceM) : '';
+  const pinOffLeft = hasTargetBearing && !bearingInArc && rawBearingDeg < -35;
+  const pinOffRight = hasTargetBearing && !bearingInArc && rawBearingDeg > 35;
 
   // Scrolling speed tape ticks (every 20 KTS)
   const ktsBase = Math.floor(kts / 20) * 20;
@@ -477,16 +493,69 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
                 );
               })}
 
-              {/* Target Bearing Diamond riding along Y-axis arc */}
+              {/* Gray Zone Warfare Tactical Target Waypoint Pin riding outer upper edge of compass arc */}
               {hasTargetBearing && (
-                <g transform={`translate(${bearingX.toFixed(1)} ${bearingY.toFixed(1)}) rotate(${(bearingThetaDeg * 0.62).toFixed(1)})`}>
-                  <polygon
-                    points="0,-4.5 4,0 0,4.5 -4,0"
-                    stroke={HUD_GREEN}
-                    strokeWidth="1.35"
-                    fill={bearingInArc ? HUD_GREEN : 'none'}
-                    fillOpacity={bearingInArc ? 0.9 : 0}
-                  />
+                <g>
+                  <g
+                    transform={`translate(${bearingArcX.toFixed(1)} ${bearingArcY.toFixed(1)}) rotate(${(bearingThetaDeg * 0.68).toFixed(1)})`}
+                  >
+                    <line
+                      x1="0"
+                      y1="-1"
+                      x2="0"
+                      y2="-14"
+                      stroke={HUD_AMBER}
+                      strokeWidth="1.0"
+                      strokeOpacity="0.85"
+                    />
+                    <polygon
+                      points="0,-1.5 -4.2,-9.5 -1.5,-8.2 -1.5,-13.2 1.5,-13.2 1.5,-8.2 4.2,-9.5"
+                      fill={HUD_AMBER}
+                      fillOpacity={bearingInArc ? 0.96 : 0.78}
+                      stroke="#0a0a0a"
+                      strokeWidth="0.65"
+                      strokeLinejoin="round"
+                    />
+                  </g>
+                  <text
+                    x={pinLabelX.toFixed(1)}
+                    y={pinLabelY.toFixed(1)}
+                    fill={HUD_AMBER}
+                    fillOpacity={bearingInArc ? 0.98 : 0.95}
+                    fontSize="8.8"
+                    fontWeight="700"
+                    textAnchor="middle"
+                    dominantBaseline="middle"
+                    letterSpacing="0.04em"
+                  >
+                    {pinOffLeft ? `◂ ${pinDistText}` : pinOffRight ? `${pinDistText} ▸` : pinDistText}
+                  </text>
+                  {pinOffLeft && (
+                    <text
+                      x={(bearingArcX - 11).toFixed(1)}
+                      y={(bearingArcY + 2).toFixed(1)}
+                      fill={HUD_AMBER}
+                      fontSize="11"
+                      fontWeight="700"
+                      textAnchor="end"
+                      dominantBaseline="middle"
+                    >
+                      ◂
+                    </text>
+                  )}
+                  {pinOffRight && (
+                    <text
+                      x={(bearingArcX + 11).toFixed(1)}
+                      y={(bearingArcY + 2).toFixed(1)}
+                      fill={HUD_AMBER}
+                      fontSize="11"
+                      fontWeight="700"
+                      textAnchor="start"
+                      dominantBaseline="middle"
+                    >
+                      ▸
+                    </text>
+                  )}
                 </g>
               )}
 
@@ -555,13 +624,13 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
               />
             </g>
 
-            {/* Fixed Nose Waterline Boresight Cross (cockpit only) */}
-            {isCockpit && (
-              <g stroke={HUD_GREEN} strokeOpacity="0.38" strokeWidth="1">
-                <line x1="-7" y1="0" x2="-2.5" y2="0" />
-                <line x1="2.5" y1="0" x2="7" y2="0" />
-                <line x1="0" y1="-7" x2="0" y2="-2.5" />
-                <line x1="0" y1="2.5" x2="0" y2="7" />
+            {/* Fixed Nose Waterline Boresight Cross (cockpit or active gun) */}
+            {(isCockpit || isGun) && (
+              <g stroke={HUD_GREEN} strokeOpacity={isGun ? 0.5 : 0.38} strokeWidth="1">
+                <line x1="-8" y1="0" x2="-2.5" y2="0" />
+                <line x1="2.5" y1="0" x2="8" y2="0" />
+                <line x1="0" y1="-8" x2="0" y2="-2.5" />
+                <line x1="0" y1="2.5" x2="0" y2="8" />
               </g>
             )}
 
@@ -939,7 +1008,7 @@ export function JetHud({ telemetry }: { telemetry: TelemetryData }): React.React
       {/* Transient Bottom-Center Weapon Switch Toast */}
       {weaponToast && (
         <div
-          className={`fixed bottom-8 left-1/2 -translate-x-1/2 pointer-events-none text-xs font-mono font-semibold tracking-[0.22em] uppercase whitespace-nowrap transition-opacity duration-500 ${
+          className={`fixed bottom-14 left-1/2 -translate-x-1/2 pointer-events-none text-xs font-mono font-semibold tracking-[0.22em] uppercase whitespace-nowrap transition-opacity duration-500 ${
             weaponToast.fading ? 'opacity-0' : 'opacity-90'
           }`}
           style={{ color: HUD_GREEN, textShadow: HUD_TEXT_SHADOW }}
