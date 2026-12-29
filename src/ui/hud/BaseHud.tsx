@@ -6,7 +6,7 @@ import {
   type ReplayExportQuality,
   type TelemetryData,
 } from '../../engine/types';
-import { Kbd } from '../primitives';
+import { ShortcutDock, type ShortcutDockGroup } from './ShortcutDock';
 
 export const OSD_TEXT_STYLE: React.CSSProperties = {
   color: '#fafafa',
@@ -66,7 +66,7 @@ interface BaseHudProps {
   onCancelReplayExport: () => void;
   showShortcuts: boolean;
   onToggleShortcuts: () => void;
-  shortcuts: Array<[string, string]>;
+  shortcutGroups: ShortcutDockGroup[];
 }
 
 export function BaseHud({
@@ -93,7 +93,7 @@ export function BaseHud({
   onCancelReplayExport,
   showShortcuts,
   onToggleShortcuts,
-  shortcuts,
+  shortcutGroups,
 }: BaseHudProps): React.ReactElement {
   const cameraMode: CameraMode = telemetry.cameraMode ?? 'fpv';
   const camLabel = getCameraLabel(cameraMode);
@@ -318,66 +318,18 @@ export function BaseHud({
         !isGoPro && (
           <div className="flex flex-wrap items-end justify-between gap-3 text-xs sm:text-sm tracking-wider">
             <div className="flex items-center gap-4 sm:gap-6">{bottomLeft}</div>
-            {minimalCorners ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleShortcuts();
-                }}
-                title="Kısayollar (H)"
-                aria-label="Kısayollar (H)"
-                className="pointer-events-auto inline-flex items-center justify-center px-1.5 py-0.5 rounded border border-[#86efac]/25 bg-transparent text-[#86efac] opacity-35 hover:opacity-90 text-[10px] font-mono font-semibold tracking-[0.14em] transition-opacity duration-200 cursor-pointer"
-                style={{ textShadow: '0 1px 2px rgba(0,0,0,0.92)' }}
-              >
-                H
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleShortcuts();
-                }}
-                className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-zinc-950/65 hover:bg-zinc-900/80 border border-white/10 backdrop-blur-md text-[11px] font-medium tracking-wide text-zinc-300 hover:text-white transition-all duration-200 cursor-pointer"
-                style={{ textShadow: 'none' }}
-              >
-                <span className="font-mono text-[10px] font-semibold text-white">H:</span>
-                <span>Kısayollar</span>
-              </button>
-            )}
+            <div />
           </div>
         )
       )}
 
-      {/* Shortcuts Popover */}
-      {showShortcuts && !isReplay && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto fixed bottom-16 right-4 sm:right-6 z-30 w-80 max-w-[calc(100vw-2rem)] rounded-2xl bg-zinc-950/85 backdrop-blur-xl border border-white/10 shadow-2xl p-4 font-sans"
-          style={{ textShadow: 'none' }}
-        >
-          <div className="flex items-center justify-between border-b border-white/10 pb-2.5 mb-3">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-300">
-              Kısayollar
-            </span>
-            <button
-              type="button"
-              onClick={onToggleShortcuts}
-              className="font-mono text-[10px] text-zinc-400 hover:text-white transition cursor-pointer"
-            >
-              H · Kapat
-            </button>
-          </div>
-          <div className="space-y-1.5 text-xs">
-            {shortcuts.map(([keys, label]) => (
-              <div key={keys + label} className="flex items-center justify-between gap-3">
-                <span className="text-zinc-400">{label}</span>
-                <Kbd>{keys}</Kbd>
-              </div>
-            ))}
-          </div>
-        </div>
+      {/* Bottom-Center Collapsible Shortcut Dock */}
+      {!isReplay && !isGoPro && (
+        <ShortcutDock
+          open={showShortcuts}
+          onToggle={onToggleShortcuts}
+          groups={shortcutGroups}
+        />
       )}
     </div>
   );
