@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Crosshair, Pause, Repeat, Target, ZoomIn } from 'lucide-react';
+import { Camera, Crosshair, Maximize, Minimize, Pause, Repeat, Target, ZoomIn } from 'lucide-react';
 import type { InputManager } from '../engine/InputManager';
 import type { GamePhase, TelemetryData } from '../engine/types';
 import { useIsTouchDevice } from './OrientationGuard';
+import { useFullscreen } from './useFullscreen';
 
 interface TouchControlsProps {
   inputManager: InputManager | null;
@@ -32,6 +33,7 @@ export function TouchControls({
   phase,
 }: TouchControlsProps): React.ReactElement | null {
   const isTouchDevice = useIsTouchDevice();
+  const fullscreen = useFullscreen();
 
   const leftPointerIdRef = useRef<number | null>(null);
   const leftStartRef = useRef<{ x: number; y: number; baseThrottle: number }>({
@@ -297,6 +299,30 @@ export function TouchControls({
           >
             <Crosshair className="w-3.5 h-3.5" />
             <span>GİMBAL</span>
+          </button>
+        )}
+
+        {fullscreen.canShowButton && (
+          <button
+            type="button"
+            aria-label={fullscreen.isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              inputManager.notifyUserGesture();
+              fullscreen.toggle();
+            }}
+            className={`inline-flex items-center justify-center w-8 h-[30px] rounded-lg backdrop-blur-md border touch-none transition-colors ${
+              fullscreen.isFullscreen
+                ? 'bg-sky-500/30 border-sky-300/70 text-sky-100'
+                : 'bg-zinc-950/60 active:bg-white/20 border-white/20 text-zinc-100'
+            }`}
+          >
+            {fullscreen.isFullscreen ? (
+              <Minimize className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize className="w-3.5 h-3.5" />
+            )}
           </button>
         )}
 
