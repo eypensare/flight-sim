@@ -16,6 +16,7 @@ import { FixedWingPhysics } from './FixedWingPhysics';
 import { BallisticsManager } from './BallisticsManager';
 import { ReplayManager, type InterpolatedReplayFrame } from './ReplayManager';
 import { KamikazeManager } from './KamikazeManager';
+import { SihaHologramArrow } from './SihaHologramArrow';
 import { patchWebmDuration } from './webmDurationFix';
 import {
   exportReplayMp4Offline,
@@ -94,6 +95,13 @@ const ENV_INTENSITY_BY_PRESET: Record<LightingPreset, number> = {
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function wrapAngleRad(a: number): number {
+  let out = a;
+  while (out > Math.PI) out -= Math.PI * 2;
+  while (out < -Math.PI) out += Math.PI * 2;
+  return out;
 }
 
 function isSameMapSource(a: MapSource | null, b: MapSource | null): boolean {
@@ -205,6 +213,7 @@ export class FpvEngine {
   private audio: AudioEngine;
   private replay: ReplayManager;
   private kamikaze: KamikazeManager;
+  private sihaHologram: SihaHologramArrow;
 
   private phase: GamePhase = 'menu';
   private mode: GameMode = 'fly';
@@ -234,12 +243,23 @@ export class FpvEngine {
   private replayExportCanvas: HTMLCanvasElement | null = null;
   private replayExportCtx: CanvasRenderingContext2D | null = null;
   private replayLastPlaybackTime = 0;
+  private lastReplayGunshotTime = -1;
   private rafId: number | null = null;
   private lastFrameTime = 0;
   private telemetryTimer = 0;
   private menuOrbitAngle = 0;
   private disposed = false;
   private initialized = false;
+
+  // Cinematic HUD hide, flight peaks, Free Look & Optical Zoom state
+  private hudHidden = false;
+  private flightMaxG = 1.0;
+  private flightPeakMach = 0;
+  private flightPeakKts = 0;
+  private freeLookYawRad = 0;
+  private freeLookPitchRad = 0;
+  private opticalZoomLevel = 0;
+  private tmpSihaTargetPos = new THREE.Vector3();
 
   // Dynamic camera feel state
   private cameraShake = 0;
@@ -356,6 +376,7 @@ export class FpvEngine {
     this.audio = new AudioEngine(this.settings);
     this.replay = new ReplayManager();
     this.kamikaze = new KamikazeManager(this.scene, this.physics);
+    this.sihaHologram = new SihaHologramArrow(this.scene);
     this.ballistics = new BallisticsManager(this.scene, this.physics, this.kamikaze);
 
     this.setupPostProcessing(width, height);
@@ -625,6 +646,42 @@ export class FpvEngine {
           }
         }
       },
+      onToggleHud: () => {
+        if (this.phase === 'playing') {
+          this.hudHidden = !this.hudHidden;
+          if (this.hudHidden) {
+            this.sihaHologram.setVisible(false);
+            if (this.isFixedWingActive) {
+              const pose = this.getActiveRenderPose();
+              this.ballistics.computeCcip(
+                pose.position,
+                pose.quaternion,
+                this.physics.getDronePose().linvel,
+                false
+              );
+            } else if (this.mode === 'siha') {
+              const pose = this.physics.getDronePose();
+              this.kamikaze.updateCcipMarker(pose.position, pose.linvel, false);
+            }
+          }
+          this.emitTelemetryNow();
+        }
+      },
+      onWheelZoom: (deltaY: number) => {
+        if (this.phase !== 'playing') return;
+        const normDelta = clamp(deltaY, -180, 180) / 100;
+        if (this.cameraMode === 'gimbal') {
+          const prevZoom = this.gimbalZoom;
+          this.opticalZoomLevel = clamp(this.opticalZoomLevel - normDelta * 0.14, 0, 1);
+          const zoomFov = THREE.MathUtils.lerp(58, 9, this.opticalZoomLevel);
+          this.gimbalZoom = zoomFov <= 13 ? 8 : zoomFov <= 32 ? 4 : 1;
+          if (this.gimbalZoom !== prevZoom) {
+            this.emitTelemetryNow();
+          }
+        } else {
+          this.opticalZoomLevel = clamp(this.opticalZoomLevel - normDelta * 0.14, -0.15, 1.0);
+        }
+      },
       onPointerLockChange: () => {
         this.emitTelemetryNow();
       },
@@ -705,10 +762,12 @@ export class FpvEngine {
     this.currentReplayFrame = null;
     this.replayCameraOverridden = false;
     this.replayLastPlaybackTime = 0;
+    this.lastReplayGunshotTime = -1;
 
     this.audio.silenceAll();
     this.ballistics.clear();
     this.kamikaze.clear();
+    this.sihaHologram.setVisible(false);
     this.droneModel?.clearTrails();
 
     // Restore any cockpit mesh/material transparency overrides before swapping aircraft models
@@ -719,6 +778,12 @@ export class FpvEngine {
     this.isFixedWingActive = prevFixedWing;
 
     this.fixedWing.resetState();
+    this.flightMaxG = 1.0;
+    this.flightPeakMach = 0;
+    this.flightPeakKts = 0;
+    this.freeLookYawRad = 0;
+    this.freeLookPitchRad = 0;
+    this.opticalZoomLevel = 0;
     this.kamikazeHitPending = false;
     this.kamikazeHitDelayTimer = 0;
     this.kamikazeRespawnCamTimer = 0;
@@ -983,6 +1048,8 @@ export class FpvEngine {
     const idx = order.indexOf(baseMode);
     const next = order[(idx >= 0 ? idx + 1 : 0) % order.length];
     this.cameraMode = next;
+    this.freeLookYawRad = 0;
+    this.freeLookPitchRad = 0;
     if (this.replay.isActive()) {
       this.replayCameraOverridden = true;
     }
@@ -1009,6 +1076,9 @@ export class FpvEngine {
       this.preGimbalCameraMode = this.cameraMode;
       this.cameraMode = 'gimbal';
     }
+    this.freeLookYawRad = 0;
+    this.freeLookPitchRad = 0;
+    this.opticalZoomLevel = 0;
     this.updateLensPassForCamera();
     this.updateCockpitMeshVisibility();
 
@@ -1023,6 +1093,7 @@ export class FpvEngine {
 
   public cycleGimbalZoom(): GimbalZoom {
     this.gimbalZoom = this.gimbalZoom === 1 ? 4 : this.gimbalZoom === 4 ? 8 : 1;
+    this.opticalZoomLevel = this.gimbalZoom === 8 ? 1 : this.gimbalZoom === 4 ? 0.816 : 0;
     this.statusBanner = `GİMBAL ZOOM: ${this.gimbalZoom}X`;
     this.statusBannerTimer = 1.4;
     this.emitTelemetryNow();
@@ -1059,28 +1130,31 @@ export class FpvEngine {
   public fireAircraftWeapon(continuousGunOnly: boolean): void {
     if (!this.isFixedWingActive || this.phase !== 'playing') return;
     const pose = this.physics.getDronePose();
-    const fired = this.ballistics.fire(
+    const firedList = this.ballistics.fire(
       pose.position,
       pose.quaternion,
       pose.linvel,
       continuousGunOnly
     );
-    if (fired) {
-      this.replay.recordProjectileFire(
-        fired.spec.id,
-        fired.spawnPos,
-        fired.initVel,
-        fired.targetPoint
-      );
-      if (fired.spec.kind === 'gun') {
-        this.audio.playGunshot(fired.spec.id === 'gun_30mm' ? '30mm' : '20mm');
-      } else if (fired.spec.kind === 'missile') {
+    if (firedList.length > 0) {
+      for (const fired of firedList) {
+        this.replay.recordProjectileFire(
+          fired.spec.id,
+          fired.spawnPos,
+          fired.initVel,
+          fired.targetPoint
+        );
+      }
+      const first = firedList[0];
+      if (first.spec.kind === 'gun') {
+        this.audio.playGunshot(first.spec.id === 'gun_30mm' ? '30mm' : '20mm');
+      } else if (first.spec.kind === 'missile') {
         this.audio.playMissileLaunch();
-        this.statusBanner = `${fired.spec.label.toUpperCase()} ATEŞLENDİ`;
+        this.statusBanner = `${first.spec.label.toUpperCase()} ATEŞLENDİ`;
         this.statusBannerTimer = 1.4;
         this.emitTelemetryNow();
       } else {
-        this.statusBanner = `${fired.spec.label.toUpperCase()} BIRAKILDI`;
+        this.statusBanner = `${first.spec.label.toUpperCase()} BIRAKILDI`;
         this.statusBannerTimer = 1.4;
         this.audio.playImpact(0.28);
         this.emitTelemetryNow();
@@ -1302,9 +1376,16 @@ export class FpvEngine {
     const explosions = this.replay.getAllExplosionEventsNormalized();
     const bombDrops = this.replay.getAllBombDropEventsNormalized();
     const projEvents = this.replay.getAllProjectileFireEventsNormalized();
-    const gunshots = projEvents
-      .filter((p) => p.weaponId === 'gun_20mm' || p.weaponId === 'gun_30mm')
-      .map((p) => ({ time: p.time, caliber: (p.weaponId === 'gun_30mm' ? '30mm' : '20mm') as '20mm' | '30mm' }));
+    const gunshots: Array<{ time: number; caliber: '20mm' | '30mm' }> = [];
+    let lastDedupGunTime = -1;
+    for (const p of projEvents) {
+      if (p.weaponId === 'gun_20mm' || p.weaponId === 'gun_30mm') {
+        if (Math.abs(p.time - lastDedupGunTime) >= 0.012) {
+          lastDedupGunTime = p.time;
+          gunshots.push({ time: p.time, caliber: p.weaponId === 'gun_30mm' ? '30mm' : '20mm' });
+        }
+      }
+    }
     const missileLaunches = projEvents
       .filter((p) => p.weaponId === 'hellfire' || p.weaponId === 'maverick')
       .map((p) => ({ time: p.time }));
@@ -1765,6 +1846,8 @@ export class FpvEngine {
 
   public returnToMenu(): void {
     this.teardownActiveSession();
+    this.hudHidden = false;
+    this.sihaHologram.setVisible(false);
     this.setPhase('menu');
     this.input.setPlaying(false);
     this.input.exitPointerLock();
@@ -1986,15 +2069,16 @@ export class FpvEngine {
         frame.quaternion,
         frame.velocity,
         frame.activeWeaponIdx,
-        true,
+        !this.hudHidden,
         frame.laserActive
       );
     } else if (this.mode === 'siha') {
-      this.kamikaze.updateCcipMarker(frame.position, frame.velocity, true, true);
+      this.kamikaze.updateCcipMarker(frame.position, frame.velocity, !this.hudHidden, true);
     }
 
     this.updateHeadlightPose(frame.position, frame.quaternion);
     this.updateActiveCamera(dt, frame.position, frame.quaternion, frame.speedKmh);
+    this.updateSihaHologram(dt, frame.position, true);
   }
 
   private update(dt: number): void {
@@ -2091,10 +2175,16 @@ export class FpvEngine {
           this.kamikaze.triggerReplayBombVisual(bd.x, bd.y, bd.z, bd.vx, bd.vy, bd.vz);
         }
         const firedProjs = this.replay.getProjectileFireEventsInWindow(prevReplayTime, nextReplayTime);
+        if (nextReplayTime < prevReplayTime) {
+          this.lastReplayGunshotTime = -1;
+        }
         for (const pe of firedProjs) {
           this.ballistics.triggerReplayProjectile(pe);
           if (pe.weaponId === 'gun_20mm' || pe.weaponId === 'gun_30mm') {
-            this.audio.playGunshot(pe.weaponId === 'gun_30mm' ? '30mm' : '20mm');
+            if (Math.abs(pe.time - this.lastReplayGunshotTime) >= 0.012) {
+              this.lastReplayGunshotTime = pe.time;
+              this.audio.playGunshot(pe.weaponId === 'gun_30mm' ? '30mm' : '20mm');
+            }
           } else if (pe.weaponId === 'hellfire' || pe.weaponId === 'maverick') {
             this.audio.playMissileLaunch();
           }
@@ -2289,8 +2379,14 @@ export class FpvEngine {
         pose.position,
         pose.quaternion,
         pose.linvel,
-        true
+        !this.hudHidden
       );
+
+      // Track peak G-force, Mach, and airspeed for Blackbox crash telemetry
+      const fwSnapNow = this.fixedWing.getTelemetrySnapshot();
+      if (fwSnapNow.gForce > this.flightMaxG) this.flightMaxG = fwSnapNow.gForce;
+      if (fwSnapNow.mach > this.flightPeakMach) this.flightPeakMach = fwSnapNow.mach;
+      if (fwSnapNow.airspeedKts > this.flightPeakKts) this.flightPeakKts = fwSnapNow.airspeedKts;
 
       this.ballistics.update(
         simDt,
@@ -2427,7 +2523,7 @@ export class FpvEngine {
         this.kamikaze.updateCcipMarker(
           pose.position,
           pose.linvel,
-          !this.replay.isActive()
+          !this.replay.isActive() && !this.hudHidden
         );
         for (const imp of impacts) {
           const distToDrone = pose.position.distanceTo(imp.hitPos);
@@ -2472,6 +2568,7 @@ export class FpvEngine {
 
     this.updateHeadlightPose(pose.position, pose.quaternion);
     this.updateActiveCamera(dt, pose.position, pose.quaternion, speedKmh);
+    this.updateSihaHologram(dt, pose.position, false);
 
     this.audio.update({
       throttle: this.isFixedWingActive ? this.fixedWing.getThrottle() : this.controller.getThrottle(),
@@ -2538,6 +2635,69 @@ export class FpvEngine {
     }
   }
 
+  private stepFreeLookAngles(dt: number): void {
+    const { dx, dy } = this.input.consumeFreeLookDelta();
+    const active = this.input.isFreeLookActive();
+
+    if (active) {
+      const sens = clamp(this.settings.mouseSensitivity, 0.2, 2.5);
+      const zoomScale = clamp(this.currentFov / 75, 0.32, 1.0);
+      const step = 0.0032 * Math.sqrt(sens) * zoomScale;
+
+      if (this.cameraMode === 'chase') {
+        this.freeLookYawRad = wrapAngleRad(this.freeLookYawRad - dx * step);
+        this.freeLookPitchRad = clamp(
+          this.freeLookPitchRad + dy * step,
+          THREE.MathUtils.degToRad(-34),
+          THREE.MathUtils.degToRad(56)
+        );
+      } else if (this.cameraMode === 'fpv' || this.cameraMode === 'gopro') {
+        this.freeLookYawRad = clamp(
+          this.freeLookYawRad - dx * step,
+          THREE.MathUtils.degToRad(-110),
+          THREE.MathUtils.degToRad(110)
+        );
+        this.freeLookPitchRad = clamp(
+          this.freeLookPitchRad - dy * step,
+          THREE.MathUtils.degToRad(-35),
+          THREE.MathUtils.degToRad(75)
+        );
+      }
+    } else {
+      const decay = Math.exp(-14 * dt);
+      this.freeLookYawRad *= decay;
+      this.freeLookPitchRad *= decay;
+      if (Math.abs(this.freeLookYawRad) < 0.0004) this.freeLookYawRad = 0;
+      if (Math.abs(this.freeLookPitchRad) < 0.0004) this.freeLookPitchRad = 0;
+    }
+  }
+
+  private resolveZoomedFov(baseFov: number, minFov = 24, maxWideFov = 78): number {
+    if (this.opticalZoomLevel >= 0) {
+      return THREE.MathUtils.lerp(baseFov, minFov, this.opticalZoomLevel);
+    }
+    const wideCap = Math.max(maxWideFov, baseFov + 5);
+    return THREE.MathUtils.lerp(baseFov, wideCap, -this.opticalZoomLevel / 0.15);
+  }
+
+  private updateSihaHologram(
+    dt: number,
+    aircraftPos: THREE.Vector3,
+    isReplay: boolean
+  ): void {
+    const isSihaPlatform = this.mode === 'siha' || this.aircraftId === 'mq9_reaper';
+    const hasTarget =
+      isSihaPlatform &&
+      !this.hudHidden &&
+      (this.phase === 'playing' || this.phase === 'paused') &&
+      this.kamikaze.getNearestTargetWorldPosition(
+        aircraftPos,
+        this.tmpSihaTargetPos,
+        isReplay
+      );
+    this.sihaHologram.update(dt, hasTarget, this.camera, aircraftPos, this.tmpSihaTargetPos);
+  }
+
   private updateActiveCamera(
     dt: number,
     dronePos: THREE.Vector3,
@@ -2545,6 +2705,7 @@ export class FpvEngine {
     speedKmh: number
   ): void {
     const propwash = this.replay.isActive() ? 0 : this.controller.getPropwashIntensity();
+    this.stepFreeLookAngles(dt);
 
     if (this.cameraShake > 0.001) {
       this.cameraShake *= Math.exp(-11 * dt);
@@ -2568,10 +2729,10 @@ export class FpvEngine {
     dronePos: THREE.Vector3,
     droneQuat: THREE.Quaternion
   ): void {
-    const zoomFov = this.gimbalZoom === 8 ? 9 : this.gimbalZoom === 4 ? 18 : 58;
-    const fovAlpha = 1 - Math.exp(-10 * dt);
+    const zoomFov = THREE.MathUtils.lerp(58, 9, clamp(this.opticalZoomLevel, 0, 1));
+    const fovAlpha = 1 - Math.exp(-12 * dt);
     this.currentFov += (zoomFov - this.currentFov) * fovAlpha;
-    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.01) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
     }
@@ -2692,10 +2853,10 @@ export class FpvEngine {
     propwash: number,
     isGoPro: boolean
   ): void {
-    // Dynamic high-speed FOV: realistic cockpit FOV for fixed-wing/jets, wide-angle FOV for quadcopters
+    // Dynamic high-speed FOV + optical zoom (Scroll)
     const baseFov = clamp(this.settings.fov, 85, 120);
-    const targetFov = this.isFixedWingActive
-      ? clamp(clamp(baseFov, 74, 88) + clamp((speedKmh - 260) / 380, 0, 1) * 5.0, 74, 93)
+    const baseTargetFov = this.isFixedWingActive
+      ? 78 + clamp((speedKmh - 280) / 420, 0, 1) * 3.5
       : clamp(
           baseFov +
             clamp(speedKmh / 120, 0, 1) * 2.5 +
@@ -2703,10 +2864,15 @@ export class FpvEngine {
           85,
           132
         );
+    const targetFov = this.resolveZoomedFov(
+      baseTargetFov,
+      24,
+      this.isFixedWingActive ? 82 : Math.max(85, baseTargetFov)
+    );
 
-    const fovAlpha = 1 - Math.exp(-8 * dt);
+    const fovAlpha = 1 - Math.exp(-12 * dt);
     this.currentFov += (targetFov - this.currentFov) * fovAlpha;
-    if (Math.abs(this.camera.fov - this.currentFov) > 0.04) {
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.01) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
     }
@@ -2751,13 +2917,13 @@ export class FpvEngine {
       this.anchorWorld.set(0, 0.044, 0.018).applyQuaternion(droneQuat);
     }
 
-    // Straight-ahead level view (0°) in fixed-wing cockpit so HUD/CCIP align with windscreen
+    // Straight-ahead level view (0°) in fixed-wing cockpit so HUD/CCIP align with windscreen + Free Look head turn
     const tiltRad = this.isFixedWingActive
       ? 0
       : THREE.MathUtils.degToRad(clamp(this.settings.cameraTiltDeg ?? 30, 0, 60));
     this.camEuler.set(
-      tiltRad + this.dynPitchOffset + shakePitch,
-      0,
+      tiltRad + this.dynPitchOffset + shakePitch + this.freeLookPitchRad,
+      this.freeLookYawRad,
       this.dynRollOffset + shakeRoll,
       'YXZ'
     );
@@ -2776,19 +2942,39 @@ export class FpvEngine {
   ): void {
     const chaseDist = this.droneModel?.chaseDistance ?? 1.35;
     const chaseH = this.droneModel?.chaseHeight ?? 0.45;
+    const baseH = this.isFixedWingActive ? chaseH * 0.68 : chaseH + 0.14;
     const minDist = chaseDist * 0.55;
-    const maxDist = chaseDist * 1.55;
-    const lookAhead = this.isFixedWingActive ? chaseDist * 0.35 : 0.18;
+    const maxDist = chaseDist * 1.6;
 
-    this.chaseDesiredPos.set(0, chaseH, chaseDist).applyQuaternion(droneQuat);
-    this.chaseDesiredPos.y += this.isFixedWingActive ? 1.2 : 0.14;
+    // 360° Free Look spherical orbit around the aircraft
+    const orbitRadius = Math.hypot(chaseDist, baseH);
+    const baseElev = Math.atan2(baseH, chaseDist);
+    const elev = clamp(
+      baseElev + this.freeLookPitchRad,
+      THREE.MathUtils.degToRad(-24),
+      THREE.MathUtils.degToRad(72)
+    );
+    const horizR = orbitRadius * Math.cos(elev);
+
+    this.chaseDesiredPos
+      .set(
+        horizR * Math.sin(this.freeLookYawRad),
+        orbitRadius * Math.sin(elev),
+        horizR * Math.cos(this.freeLookYawRad)
+      )
+      .applyQuaternion(droneQuat);
     this.chaseDesiredPos.add(dronePos);
     this.chaseDesiredPos.y = Math.max(this.isFixedWingActive ? 2.5 : 0.35, this.chaseDesiredPos.y);
 
     if (!this.chaseInitialized) {
       this.chaseCamPos.copy(this.chaseDesiredPos);
     } else {
-      const posAlpha = 1 - Math.exp(-(this.isFixedWingActive ? 10 : 16) * dt);
+      const followRate = this.input.isFreeLookActive()
+        ? 28
+        : this.isFixedWingActive
+          ? 10
+          : 16;
+      const posAlpha = 1 - Math.exp(-followRate * dt);
       this.chaseCamPos.lerp(this.chaseDesiredPos, posAlpha);
 
       const dx = this.chaseCamPos.x - dronePos.x;
@@ -2846,7 +3032,16 @@ export class FpvEngine {
       }
     }
 
-    this.chaseLookTarget.set(0, this.isFixedWingActive ? 0.5 : 0.04, -lookAhead).applyQuaternion(droneQuat).add(dronePos);
+    // Boresight-parallel look target for fixed-wing jets so gun pipper aligns cleanly at (50%, 50%);
+    // smoothly blend to aircraft center when orbiting in Free Look.
+    const orbitBlend = clamp(Math.hypot(this.freeLookYawRad, this.freeLookPitchRad) / 0.35, 0, 1);
+    const defaultLookAhead = this.isFixedWingActive ? 145 : 0.18;
+    const defaultLookY = this.isFixedWingActive ? baseH - 0.45 : 0.04;
+    const orbitCenterY = this.isFixedWingActive ? 0.3 : 0.04;
+    const lookAhead = THREE.MathUtils.lerp(defaultLookAhead, 0, orbitBlend);
+    const lookY = THREE.MathUtils.lerp(defaultLookY, orbitCenterY, orbitBlend);
+
+    this.chaseLookTarget.set(0, lookY, -lookAhead).applyQuaternion(droneQuat).add(dronePos);
 
     // Blend drone local +Y with world +Y so flips/dives track smoothly without gimbal-lock spin
     this.chaseUp.set(0, 1, 0).applyQuaternion(droneQuat);
@@ -2868,10 +3063,11 @@ export class FpvEngine {
       this.chaseCamQuat.slerp(this.chaseTargetQuat, rotAlpha);
     }
 
-    const targetFov = 72 + clamp((speedKmh - 100) / 160, 0, 1) * 7;
-    const fovAlpha = 1 - Math.exp(-7 * dt);
+    const baseTargetFov = 74 + clamp((speedKmh - 120) / 220, 0, 1) * 4;
+    const targetFov = this.resolveZoomedFov(baseTargetFov, 24, 78);
+    const fovAlpha = 1 - Math.exp(-12 * dt);
     this.currentFov += (targetFov - this.currentFov) * fovAlpha;
-    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.01) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
     }
@@ -3029,6 +3225,9 @@ export class FpvEngine {
           flirEnabled: this.flirEnabled,
           laserActive: f.laserActive,
           laserTargetDistM: Math.round(f.laserDistM),
+          maxG: Math.round(this.flightMaxG * 10) / 10,
+          peakMach: Math.round(this.flightPeakMach * 100) / 100,
+          peakAirspeedKts: Math.round(this.flightPeakKts),
           fpm: this.computeFpmTelemetry(f.velocity, f.quaternion),
           ...this.ballistics.getWeaponsForReplay(
             f.activeWeaponIdx,
@@ -3071,6 +3270,8 @@ export class FpvEngine {
       siha: sihaTelemetry,
       aircraftId: this.aircraftId,
       aircraft: aircraftTelemetry,
+      hudHidden: this.hudHidden,
+      maxGForce: Math.round(this.flightMaxG * 10) / 10,
     };
   }
 
@@ -3123,6 +3324,9 @@ export class FpvEngine {
           flirEnabled: this.flirEnabled,
           laserActive: this.cameraMode === 'gimbal' && this.laserEnabled && this.laserTargetDistM > 0,
           laserTargetDistM: this.laserTargetDistM,
+          maxG: Math.round(this.flightMaxG * 10) / 10,
+          peakMach: Math.round(this.flightPeakMach * 100) / 100,
+          peakAirspeedKts: Math.round(this.flightPeakKts),
           fpm: this.computeFpmTelemetry(livePose.linvel, livePose.quaternion),
           ...balSnap,
         }
@@ -3150,6 +3354,8 @@ export class FpvEngine {
         Math.round(this.controller.computeEulerAnglesDeg(livePose.quaternion).headingDeg * 10) / 10;
     }
     telemetry.statusBanner = this.statusBannerTimer > 0 ? this.statusBanner : undefined;
+    telemetry.hudHidden = this.hudHidden;
+    telemetry.maxGForce = Math.round(this.flightMaxG * 10) / 10;
     this.callbacks.onTelemetry(telemetry);
   }
 
@@ -3172,6 +3378,7 @@ export class FpvEngine {
     this.audio.dispose();
     this.physics.dispose();
     this.ballistics.dispose();
+    this.sihaHologram.dispose();
     this.kamikaze.dispose();
     this.currentMap?.dispose();
     this.currentMap = null;
