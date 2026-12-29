@@ -4,6 +4,7 @@ import {
   ExternalLink,
   FileBox,
   Gamepad2,
+  Maximize,
   Play,
   Settings,
   Upload,
@@ -24,6 +25,8 @@ import {
   type PresetMapId,
 } from '../engine/types';
 import { SettingsPanel } from './SettingsPanel';
+import { useIsTouchDevice } from './OrientationGuard';
+import { useFullscreen } from './useFullscreen';
 import {
   DIFFICULTY_OPTIONS,
   DRONE_PROFILE_OPTIONS,
@@ -130,6 +133,10 @@ export function MainMenu({
 }: MainMenuProps): React.ReactElement {
   const [screen, setScreen] = useState<Exclude<MenuScreen, 'playing'>>('title');
   const [showSettings, setShowSettings] = useState<boolean>(false);
+  const isTouchDevice = useIsTouchDevice();
+  const fullscreen = useFullscreen();
+  const showFullscreenButton =
+    isTouchDevice && fullscreen.canShowButton && !fullscreen.isFullscreen && !showSettings;
 
   const [category, setCategory] = useState<PlatformCategory>('fpv');
   const [selectedJetId, setSelectedJetId] = useState<AircraftId>('f16c');
@@ -221,10 +228,30 @@ export function MainMenu({
         }`}
       />
 
-      {gamepadConnected && !showSettings && (
-        <div className="absolute top-6 right-6 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/75 backdrop-blur-xl border border-white/10 font-mono text-[11px] text-zinc-200 shadow-lg">
-          <Gamepad2 className="w-3.5 h-3.5" />
-          <span>GAMEPAD</span>
+      {(gamepadConnected || showFullscreenButton) && !showSettings && (
+        <div
+          className="absolute z-20 flex items-center gap-2"
+          style={{
+            top: 'max(16px, calc(env(safe-area-inset-top, 0px) + 12px))',
+            right: 'max(16px, calc(env(safe-area-inset-right, 0px) + 12px))',
+          }}
+        >
+          {showFullscreenButton && (
+            <button
+              type="button"
+              onClick={fullscreen.toggle}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/75 hover:bg-zinc-900/90 active:bg-white/20 backdrop-blur-xl border border-white/20 font-mono text-[11px] font-semibold tracking-[0.12em] uppercase text-zinc-100 shadow-lg cursor-pointer touch-none"
+            >
+              <Maximize className="w-3.5 h-3.5" />
+              <span>TAM EKRAN</span>
+            </button>
+          )}
+          {gamepadConnected && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/75 backdrop-blur-xl border border-white/10 font-mono text-[11px] text-zinc-200 shadow-lg">
+              <Gamepad2 className="w-3.5 h-3.5" />
+              <span>GAMEPAD</span>
+            </div>
+          )}
         </div>
       )}
 
