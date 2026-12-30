@@ -66,7 +66,7 @@ export const TacticalPostShader = {
         float wakeSpread = 1.0 + max(0.0, 0.46 - vUv.y) * 1.45;
         vec2 plumeDelta = vec2((vUv.x - 0.5) / wakeSpread, (vUv.y - 0.43) * 1.38);
         float plumeMask = exp(-dot(plumeDelta, plumeDelta) * 13.5);
-        float lowerWake = smoothstep(0.68, 0.22, vUv.y) * smoothstep(0.02, 0.16, vUv.y);
+        float lowerWake = (1.0 - smoothstep(0.22, 0.68, vUv.y)) * smoothstep(0.02, 0.16, vUv.y);
         float mask = plumeMask * lowerWake * uHeatHaze;
         float w1 = sin(vUv.y * 138.0 - uTime * 30.0 + vUv.x * 29.0);
         float w2 = cos(vUv.x * 116.0 - uTime * 21.0 - vUv.y * 46.0);
@@ -168,7 +168,7 @@ export const TacticalPostShader = {
 
           float inner = mix(1.18, 0.32, strain) * pulse;
           float outer = inner + mix(0.54, 0.40, strain);
-          float tunnel = smoothstep(outer, inner, dist);
+          float tunnel = 1.0 - smoothstep(inner, outer, dist);
           color.rgb *= mix(1.0 - strain * 0.93, 1.0, tunnel);
         } else {
           float redStrain = clamp(-uGLoad, 0.0, 1.0);
@@ -179,7 +179,7 @@ export const TacticalPostShader = {
       }
 
       // Optical vignette
-      float vig = smoothstep(1.38, 0.42, dist);
+      float vig = 1.0 - smoothstep(0.42, 1.38, dist);
       color.rgb *= mix(1.0 - uVignette, 1.0, vig);
 
       gl_FragColor = color;
