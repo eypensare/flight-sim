@@ -116,7 +116,7 @@ export function renderHudToCanvas(
   height: number,
   telemetry: TelemetryData
 ): void {
-  if (telemetry.cameraMode === 'gopro') return;
+  if (telemetry.cameraMode === 'gopro' || telemetry.hudHidden) return;
 
   const s = height / 1080;
   const cx = width * 0.5;
@@ -232,7 +232,7 @@ function renderJetHud(
   const ccipInRange = Boolean(ac?.ccipScreen?.inRange);
 
   const monoFont = (sizeU: number, weight = 600) =>
-    `${weight} ${Math.max(8, sizeU * u).toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    `${weight} ${Math.max(5.5, sizeU * u).toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
 
   ctx.save();
   ctx.shadowColor = 'rgba(0, 0, 0, 0.88)';
