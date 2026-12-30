@@ -264,6 +264,7 @@ export class FpvEngine {
 
   // Cinematic HUD hide, flight peaks, Free Look & Optical Zoom state
   private hudHidden = false;
+  private liveHudHiddenBeforeReplay = false;
   private flightMaxG = 1.0;
   private flightPeakMach = 0;
   private flightPeakKts = 0;
@@ -705,25 +706,7 @@ export class FpvEngine {
         }
       },
       onToggleHud: () => {
-        if (this.phase === 'playing') {
-          this.hudHidden = !this.hudHidden;
-          if (this.hudHidden) {
-            this.sihaHologram.setVisible(false);
-            if (this.isFixedWingActive) {
-              const pose = this.getActiveRenderPose();
-              this.ballistics.computeCcip(
-                pose.position,
-                pose.quaternion,
-                this.physics.getDronePose().linvel,
-                false
-              );
-            } else if (this.mode === 'siha') {
-              const pose = this.physics.getDronePose();
-              this.kamikaze.updateCcipMarker(pose.position, pose.linvel, false);
-            }
-          }
-          this.emitTelemetryNow();
-        }
+        this.toggleHud();
       },
       onWheelZoom: (deltaY: number) => {
         if (this.phase !== 'playing' && !this.replay.isActive()) return;
@@ -832,6 +815,7 @@ export class FpvEngine {
     this.replayExportFallbackNotice = undefined;
     this.replayExportError = undefined;
     this.replayExportDismissTimer = 0;
+    this.liveHudHiddenBeforeReplay = false;
 
     this.audio.silenceAll();
     this.ballistics.clear();
@@ -1415,6 +1399,8 @@ export class FpvEngine {
     }
 
     this.replayEnteredFromCrash = this.phase === 'crashed';
+    this.liveHudHiddenBeforeReplay = this.hudHidden;
+    this.hudHidden = false;
     this.input.setReplayActive(true);
     this.input.exitPointerLock();
     this.replayCameraOverridden = false;
@@ -1447,6 +1433,41 @@ export class FpvEngine {
     this.statusBanner = 'ANLIK TEKRAR';
     this.statusBannerTimer = 1.8;
     this.emitTelemetryNow();
+  }
+
+  public toggleHud(): boolean {
+    if (this.phase !== 'playing' && !this.replay.isActive()) {
+      return this.hudHidden;
+    }
+    this.hudHidden = !this.hudHidden;
+
+    if (this.replay.isActive() && this.currentReplayFrame) {
+      if (this.hudHidden) {
+        this.sihaHologram.setVisible(false);
+      }
+      this.syncDroneAndCameraFromFrame(
+        this.currentReplayFrame,
+        0,
+        this.replay.getPlaybackTimeSec()
+      );
+    } else if (this.hudHidden) {
+      this.sihaHologram.setVisible(false);
+      if (this.isFixedWingActive) {
+        const pose = this.getActiveRenderPose();
+        this.ballistics.computeCcip(
+          pose.position,
+          pose.quaternion,
+          this.physics.getDronePose().linvel,
+          false
+        );
+      } else if (this.mode === 'siha') {
+        const pose = this.physics.getDronePose();
+        this.kamikaze.updateCcipMarker(pose.position, pose.linvel, false);
+      }
+    }
+
+    this.emitTelemetryNow();
+    return this.hudHidden;
   }
 
   public toggleReplayPause(): void {
@@ -1498,6 +1519,8 @@ export class FpvEngine {
     }
     const returnedToCrash = this.replayEnteredFromCrash;
     this.replayEnteredFromCrash = false;
+    this.hudHidden = returnedToCrash ? false : this.liveHudHiddenBeforeReplay;
+    this.liveHudHiddenBeforeReplay = false;
     this.replayExportDismissTimer = 0;
     this.replayExportStatus = 'idle';
     this.replayExportClipDurationSec = 0;
@@ -1663,24 +1686,41 @@ export class FpvEngine {
     return !this.replay.isAllGoProInWindow(startSec, endSec);
   }
 
-  private setupExportCompositeCanvas(width: number, height: number): HTMLCanvasElement {
+  private ensureExportCompositeCanvas(width: number, height: number): HTMLCanvasElement {
     const w = width & ~1;
     const h = height & ~1;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    this.replayExportCanvas = canvas;
-    this.replayExportCtx = canvas.getContext('2d', { alpha: false }) ?? canvas.getContext('2d');
-    return canvas;
+    if (
+      !this.replayExportCanvas ||
+      !this.replayExportCtx ||
+      this.replayExportCanvas.width !== w ||
+      this.replayExportCanvas.height !== h
+    ) {
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      this.replayExportCanvas = canvas;
+      this.replayExportCtx = canvas.getContext('2d');
+    }
+    return this.replayExportCanvas;
   }
 
   private compositeExportFrame(frame: InterpolatedReplayFrame, replayTimeSec: number): void {
     if (!this.replayExportCanvas || !this.replayExportCtx) return;
+    const ctx = this.replayExportCtx;
     const w = this.replayExportCanvas.width;
     const h = this.replayExportCanvas.height;
-    this.replayExportCtx.drawImage(this.renderer.domElement, 0, 0, w, h);
-    const tel = this.buildReplayTelemetry(frame, replayTimeSec);
-    renderHudToCanvas(this.replayExportCtx, w, h, tel);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(this.renderer.domElement, 0, 0, w, h);
+    if (!this.hudHidden && this.cameraMode !== 'gopro') {
+      const tel = this.buildReplayTelemetry(frame, replayTimeSec);
+      tel.cameraMode = this.cameraMode;
+      tel.hudHidden = this.hudHidden;
+      renderHudToCanvas(ctx, w, h, tel);
+    }
+    ctx.restore();
   }
 
   private async runOfflineMp4Export(
@@ -1771,7 +1811,7 @@ export class FpvEngine {
     );
     let exportCanvas: HTMLCanvasElement;
     if (needsComposite) {
-      exportCanvas = this.setupExportCompositeCanvas(exportW, exportH);
+      exportCanvas = this.ensureExportCompositeCanvas(exportW, exportH);
     } else {
       this.replayExportCanvas = null;
       this.replayExportCtx = null;
@@ -1896,9 +1936,10 @@ export class FpvEngine {
           this.currentMap?.update(fixedDt, this.getActiveRenderPose().position);
           this.render();
           const frameNeedsHud = !this.hudHidden && this.cameraMode !== 'gopro';
-          if (frameNeedsHud && frame && this.replayExportCanvas) {
+          if (frameNeedsHud && frame) {
+            const hudCanvas = this.ensureExportCompositeCanvas(exportW, exportH);
             this.compositeExportFrame(frame, absClipTime);
-            return this.replayExportCanvas;
+            return hudCanvas;
           }
           return this.renderer.domElement;
         },
@@ -2097,7 +2138,7 @@ export class FpvEngine {
     );
     let captureCanvas: HTMLCanvasElement;
     if (needsComposite) {
-      captureCanvas = this.setupExportCompositeCanvas(exportW, exportH);
+      captureCanvas = this.ensureExportCompositeCanvas(exportW, exportH);
     } else {
       this.replayExportCanvas = null;
       this.replayExportCtx = null;
@@ -2113,12 +2154,7 @@ export class FpvEngine {
       );
     }
     this.render();
-    if (
-      needsComposite &&
-      this.currentReplayFrame &&
-      !this.hudHidden &&
-      this.cameraMode !== 'gopro'
-    ) {
+    if (needsComposite && this.currentReplayFrame) {
       this.compositeExportFrame(this.currentReplayFrame, this.replay.getPlaybackTimeSec());
     }
 
@@ -2398,6 +2434,7 @@ export class FpvEngine {
   public returnToMenu(): void {
     this.teardownActiveSession();
     this.hudHidden = false;
+    this.liveHudHiddenBeforeReplay = false;
     this.sihaHologram.setVisible(false);
     this.setPhase('menu');
     this.input.setPlaying(false);
@@ -3770,7 +3807,7 @@ export class FpvEngine {
     }
 
     if (this.replayExportActive && !this.replayOfflineExporting) {
-      if (this.currentReplayFrame && this.replayExportCanvas && !this.hudHidden && this.cameraMode !== 'gopro') {
+      if (this.currentReplayFrame && this.replayExportCanvas) {
         this.compositeExportFrame(this.currentReplayFrame, this.replayLastPlaybackTime);
       }
       if (this.replayExportVideoTrack?.requestFrame) {
