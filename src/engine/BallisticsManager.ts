@@ -311,9 +311,12 @@ export class BallisticsManager {
   private lockedTargetPos = new THREE.Vector3();
   private lockedTargetDistM = 0;
   private lockedTargetId: number | null = null;
+  private manualLockedTargetId: number | null = null;
   private lockProgress = 0;
   private missileLockState: MissileLockState = 'NONE';
   private hasLock = false;
+  private mobileAssistEnabled = false;
+  private justLocked = false;
 
   // Countermeasure Flare magazine, salvo queue & zero-GC particle pools
   private flareMaxAmmo = 60;
@@ -558,6 +561,89 @@ export class BallisticsManager {
     }
   }
 
+  public setMobileAssist(enabled: boolean): void {
+    this.mobileAssistEnabled = enabled;
+  }
+
+  public consumeJustLocked(): boolean {
+    if (!this.justLocked) return false;
+    this.justLocked = false;
+    return true;
+  }
+
+  public cycleOrAcquireTargetLock(
+    originPos: THREE.Vector3,
+    aircraftQuat: THREE.Quaternion
+  ): { locked: boolean; switchedWeaponLabel?: string; distanceM?: number } {
+    let switchedWeaponLabel: string | undefined;
+    const activeSlot = this.slots[this.activeSlotIdx];
+    if (!activeSlot || activeSlot.spec.kind !== 'missile') {
+      const missileIdx = this.slots.findIndex((s) => s.spec.kind === 'missile' && s.ammo > 0);
+      if (missileIdx >= 0) {
+        this.activeSlotIdx = missileIdx;
+        switchedWeaponLabel = this.slots[missileIdx].spec.label;
+      }
+    }
+
+    this.tmpForward.set(0, 0, -1).applyQuaternion(aircraftQuat).normalize();
+    const minDot = this.mobileAssistEnabled ? 0.2 : 0.32;
+    const candidates: Array<{
+      target: ReturnType<KamikazeManager['getLivingTargets']>[number];
+      dist: number;
+      score: number;
+    }> = [];
+
+    for (const t of this.kamikaze.getLivingTargets()) {
+      this.tmpRelPos.set(
+        t.position.x - originPos.x,
+        t.position.y + t.centerOffsetY - originPos.y,
+        t.position.z - originPos.z
+      );
+      const dist = this.tmpRelPos.length();
+      if (dist < 15 || dist > 3600) continue;
+      this.tmpRelPos.divideScalar(dist);
+      const dot = this.tmpRelPos.dot(this.tmpForward);
+      if (dot < minDot) continue;
+      candidates.push({ target: t, dist, score: dot - dist * 0.0001 });
+    }
+
+    if (candidates.length === 0) {
+      this.manualLockedTargetId = null;
+      return { locked: false, switchedWeaponLabel };
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    let chosenIdx = 0;
+    if (this.lockedTargetId !== null && candidates.length > 1) {
+      const curIdx = candidates.findIndex((c) => c.target.id === this.lockedTargetId);
+      if (curIdx >= 0) {
+        chosenIdx = (curIdx + 1) % candidates.length;
+      }
+    }
+
+    const chosen = candidates[chosenIdx];
+    this.manualLockedTargetId = chosen.target.id;
+    this.lockedTargetId = chosen.target.id;
+    this.lockedTargetPos.set(
+      chosen.target.position.x,
+      chosen.target.position.y + chosen.target.centerOffsetY,
+      chosen.target.position.z
+    );
+    this.lockedTargetDistM = Math.round(chosen.dist);
+    this.hasLock = true;
+    if (this.slots[this.activeSlotIdx]?.spec.kind === 'missile') {
+      this.lockProgress = 1;
+      this.missileLockState = 'LOCKED';
+      this.justLocked = true;
+    }
+
+    return {
+      locked: true,
+      switchedWeaponLabel,
+      distanceM: this.lockedTargetDistM,
+    };
+  }
+
   private resolveGunConvergenceDist(
     boresightOrigin: THREE.Vector3,
     forwardDir: THREE.Vector3
@@ -577,7 +663,9 @@ export class BallisticsManager {
       const proj = tx * forwardDir.x + ty * forwardDir.y + tz * forwardDir.z;
       if (proj < 25 || proj > 950) continue;
       const perpSq = tx * tx + ty * ty + tz * tz - proj * proj;
-      const tubeR = Math.max(12, t.hitRadius + 4);
+      const tubeR = this.mobileAssistEnabled
+        ? Math.max(20, t.hitRadius + 10)
+        : Math.max(12, t.hitRadius + 4);
       if (perpSq <= tubeR * tubeR && proj < bestDist) {
         bestDist = proj;
       }
@@ -860,6 +948,33 @@ export class BallisticsManager {
       const convDist = this.resolveGunConvergenceDist(this.tmpBoresightOrigin, this.tmpForward);
       this.tmpAimPoint.copy(this.tmpBoresightOrigin).addScaledVector(this.tmpForward, convDist);
 
+      // Gentle mobile cannon aim-assist magnetism within ~6° cone & 1100m
+      if (this.mobileAssistEnabled) {
+        let bestDot = 0.9945;
+        let assistCenter: THREE.Vector3 | null = null;
+        for (const t of this.kamikaze.getLivingTargets()) {
+          this.tmpRelPos.set(
+            t.position.x - this.tmpBoresightOrigin.x,
+            t.position.y + t.centerOffsetY - this.tmpBoresightOrigin.y,
+            t.position.z - this.tmpBoresightOrigin.z
+          );
+          const dist = this.tmpRelPos.length();
+          if (dist < 25 || dist > 1100) continue;
+          const dot = this.tmpRelPos.dot(this.tmpForward) / dist;
+          if (dot >= bestDot) {
+            bestDot = dot;
+            assistCenter = new THREE.Vector3(
+              t.position.x,
+              t.position.y + t.centerOffsetY,
+              t.position.z
+            );
+          }
+        }
+        if (assistCenter) {
+          this.tmpAimPoint.lerp(assistCenter, 0.62);
+        }
+      }
+
       const forwardAirspeed = Math.max(0, aircraftVel.dot(this.tmpForward));
       const totalSpeed = spec.muzzleSpeedMs + forwardAirspeed;
 
@@ -999,6 +1114,10 @@ export class BallisticsManager {
     const targets = this.kamikaze.getLivingTargets();
     let best: (typeof targets)[number] | null = null;
     let bestScore = -1;
+    const maxDist = this.mobileAssistEnabled ? 3600 : 3200;
+    const baseMinDot = this.mobileAssistEnabled ? 0.42 : 0.57;
+    const stickyBase = this.mobileAssistEnabled ? 0.15 : 0.09;
+
     for (const t of targets) {
       this.tmpRelPos.set(
         t.position.x - origin.x,
@@ -1006,12 +1125,13 @@ export class BallisticsManager {
         t.position.z - origin.z
       );
       const dist = this.tmpRelPos.length();
-      if (dist < 15 || dist > 3200) continue;
+      if (dist < 15 || dist > maxDist) continue;
       this.tmpRelPos.divideScalar(dist);
       const dot = this.tmpRelPos.dot(forward);
-      // Wide ~55° half-angle seeker cone for reliable AGM-65 lock in AoA maneuvers & chase view
-      if (dot < 0.57) continue;
-      const stickyBonus = t.id === this.lockedTargetId ? 0.09 : 0;
+      const isManual = t.id === this.manualLockedTargetId;
+      const minDot = isManual ? 0.22 : baseMinDot;
+      if (dot < minDot) continue;
+      const stickyBonus = (t.id === this.lockedTargetId ? stickyBase : 0) + (isManual ? 0.24 : 0);
       const score = dot - dist * 0.00010 + stickyBonus;
       if (score > bestScore) {
         bestScore = score;
@@ -1287,18 +1407,23 @@ export class BallisticsManager {
       }
     }
 
-    // Advance progressive missile lock-on (~0.30s crisp acquisition)
+    // Advance progressive missile lock-on (~0.30s desktop, ~0.21s mobile)
     const activeSlot = this.slots[this.activeSlotIdx];
+    const prevLockState = this.missileLockState;
     if (activeSlot?.spec.kind === 'missile') {
       if (this.laserActive) {
         this.lockProgress = 1;
         this.missileLockState = 'LOCKED';
       } else if (this.hasLock && this.lockedTargetId !== null) {
-        this.lockProgress = Math.min(1, this.lockProgress + dt / 0.30);
+        const lockTimeSec = this.mobileAssistEnabled ? 0.21 : 0.30;
+        this.lockProgress = Math.min(1, this.lockProgress + dt / lockTimeSec);
         this.missileLockState = this.lockProgress >= 1 ? 'LOCKED' : 'ACQ';
       } else {
         this.lockProgress = 0;
         this.missileLockState = 'SEEK';
+      }
+      if (prevLockState !== 'LOCKED' && this.missileLockState === 'LOCKED') {
+        this.justLocked = true;
       }
     } else {
       this.lockProgress = 0;
@@ -1394,10 +1519,17 @@ export class BallisticsManager {
       }
 
       let hitPos: THREE.Vector3 | null = null;
+      let directHitRadius = 0;
 
-      // 1. Direct segment vs target sphere check
+      // 1. Direct segment vs target sphere check (anti-tunneling closest point + mobile tolerance)
       for (const t of targets) {
-        const rad = t.hitRadius + (p.spec.kind === 'gun' ? 2.4 : p.spec.kind === 'missile' ? 3.8 : 3.2);
+        const assistPad = this.mobileAssistEnabled
+          ? (p.spec.kind === 'gun' ? 1.6 : 1.5)
+          : 0;
+        const rad = t.hitRadius + (p.spec.kind === 'gun' ? 2.4 : p.spec.kind === 'missile' ? 3.8 : 3.2) + assistPad;
+        const cx = t.position.x;
+        const cy = t.position.y + t.centerOffsetY;
+        const cz = t.position.z;
         const dSq = segmentToSphereSq(
           p.prevPosition.x,
           p.prevPosition.y,
@@ -1405,12 +1537,24 @@ export class BallisticsManager {
           p.position.x,
           p.position.y,
           p.position.z,
-          t.position.x,
-          t.position.y + t.centerOffsetY,
-          t.position.z
+          cx,
+          cy,
+          cz
         );
         if (dSq <= rad * rad) {
-          hitPos = p.position.clone();
+          const abx = p.position.x - p.prevPosition.x;
+          const aby = p.position.y - p.prevPosition.y;
+          const abz = p.position.z - p.prevPosition.z;
+          const abLenSq = abx * abx + aby * aby + abz * abz;
+          const projT = abLenSq > 1e-8
+            ? Math.max(0, Math.min(1, ((cx - p.prevPosition.x) * abx + (cy - p.prevPosition.y) * aby + (cz - p.prevPosition.z) * abz) / abLenSq))
+            : 1;
+          hitPos = new THREE.Vector3(
+            p.prevPosition.x + abx * projT,
+            p.prevPosition.y + aby * projT,
+            p.prevPosition.z + abz * projT
+          );
+          directHitRadius = rad + 0.5;
           break;
         }
       }
@@ -1435,9 +1579,11 @@ export class BallisticsManager {
 
       if (hitPos || p.age >= p.maxAge) {
         if (hitPos) {
+          const bombAssistScale = this.mobileAssistEnabled && p.spec.kind === 'bomb' ? 1.15 : 1.0;
+          const effectiveBlastRadius = Math.max(p.spec.blastRadiusM * bombAssistScale, directHitRadius);
           const res = this.kamikaze.detonateAt(
             hitPos,
-            p.spec.blastRadiusM,
+            effectiveBlastRadius,
             flightTimeSec,
             recordTimeSec
           );
@@ -1606,8 +1752,9 @@ export class BallisticsManager {
 
       if (hitSurface) {
         if (!inRange) {
+          const mobilePad = this.mobileAssistEnabled ? 6 : 0;
           for (const t of targets) {
-            const r = Math.max(12, t.hitRadius + 5);
+            const r = Math.max(12, t.hitRadius + 5 + mobilePad);
             const dx = t.position.x - this.ccipWorldPos.x;
             const dy = t.position.y + t.centerOffsetY - this.ccipWorldPos.y;
             const dz = t.position.z - this.ccipWorldPos.z;
@@ -1837,6 +1984,8 @@ export class BallisticsManager {
     this.laserActive = false;
     this.hasLock = false;
     this.lockedTargetId = null;
+    this.manualLockedTargetId = null;
+    this.justLocked = false;
     this.lockProgress = 0;
     this.missileLockState = 'NONE';
   }
