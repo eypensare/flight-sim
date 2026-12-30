@@ -18,6 +18,7 @@ import {
   createInstancedMeshesFromGlb,
   placeHeroGlb,
 } from './MapAssetHelper';
+import { enhanceOceanMaterial } from './TacticalShaders';
 
 const MAP_SIZE = 4500;
 const PIER_Y = 3.2;
@@ -335,6 +336,8 @@ export async function buildNavalPortMap(
       envMapIntensity: 1.55,
     })
   );
+  const oceanTimeUniform = { value: 0 };
+  enhanceOceanMaterial(seaMat, oceanTimeUniform);
   const seaMesh = new THREE.Mesh(tracker.trackGeo(new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE)), seaMat);
   seaMesh.rotation.x = -Math.PI / 2;
   seaMesh.position.y = 0;
@@ -904,6 +907,7 @@ export async function buildNavalPortMap(
     [2.8, 0.2, 0.16],
     (dt) => {
       waveTime += dt;
+      oceanTimeUniform.value = waveTime;
       waveTex.bumpMap.offset.x = (waveTime * 0.018) % 1;
       waveTex.bumpMap.offset.y = (waveTime * 0.011) % 1;
       waveTex.roughnessMap.offset.x = (-waveTime * 0.012) % 1;
