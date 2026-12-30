@@ -481,6 +481,20 @@ export function App(): React.ReactElement {
     engineRef.current?.cycleCameraMode();
   }, []);
 
+  const handleToggleHud = useCallback(() => {
+    engineRef.current?.toggleHud();
+  }, []);
+
+  useEffect(() => {
+    const preventF1Help = (e: KeyboardEvent) => {
+      if (e.code === 'F1') {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', preventF1Help, true);
+    return () => window.removeEventListener('keydown', preventF1Help, true);
+  }, []);
+
   const handleStartReplay = useCallback(() => {
     engineRef.current?.toggleReplay();
   }, []);
@@ -597,6 +611,7 @@ export function App(): React.ReactElement {
           onExitReplay={handleExitReplay}
           onSeekReplay={handleSeekReplay}
           onCycleCamera={handleCycleCamera}
+          onToggleHud={handleToggleHud}
           onStartReplayExport={handleStartReplayExport}
           onCancelReplayExport={handleCancelReplayExport}
         />
