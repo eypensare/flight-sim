@@ -33,6 +33,7 @@ export interface InputCallbacks {
   onCycleGimbalZoom?: () => void;
   onCycleOpticalZoom?: () => void;
   onToggleFlir?: () => void;
+  onLockTarget?: () => void;
   onToggleLoiter?: () => void;
   onToggleLaser?: () => void;
   onDeployFlares?: () => void;
@@ -362,6 +363,28 @@ export class InputManager {
     }
   }
 
+  public triggerTargetLock(): void {
+    this.callbacks.onUserGesture?.();
+    if (
+      this.isPlaying &&
+      !this.isReplayActive &&
+      (this.platformCategory === 'siha' || this.platformCategory === 'jet')
+    ) {
+      this.callbacks.onLockTarget?.();
+    }
+  }
+
+  public triggerFlirToggle(): void {
+    this.callbacks.onUserGesture?.();
+    if (
+      this.isPlaying &&
+      !this.isReplayActive &&
+      (this.platformCategory === 'siha' || this.platformCategory === 'jet')
+    ) {
+      this.callbacks.onToggleFlir?.();
+    }
+  }
+
   public triggerPause(): void {
     this.callbacks.onUserGesture?.();
     this.callbacks.onPause?.();
@@ -512,7 +535,7 @@ export class InputManager {
         return;
       }
       if (e.code === 'KeyT' && this.isPlaying) {
-        if (this.platformCategory === 'siha') {
+        if (this.platformCategory === 'siha' || this.platformCategory === 'jet') {
           this.callbacks.onToggleFlir?.();
         } else {
           this.callbacks.onSaveSpawn?.();
