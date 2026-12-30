@@ -23,6 +23,7 @@ import { MainMenu } from './ui/MainMenu';
 import { FpvOsd } from './ui/FpvOsd';
 import { PauseOverlay } from './ui/PauseOverlay';
 import { OrientationGuard } from './ui/OrientationGuard';
+import { LoadingOverlay } from './ui/LoadingOverlay';
 
 const SETTINGS_STORAGE_KEY = 'fpv_drone_settings_v6';
 
@@ -211,6 +212,16 @@ export function App(): React.ReactElement {
   const [isMapLoading, setIsMapLoading] = useState<boolean>(false);
   const [mapLoadingText, setMapLoadingText] = useState<string>('');
   const [mapLoadError, setMapLoadError] = useState<string | null>(null);
+  const [launchLoading, setLaunchLoading] = useState<{
+    visible: boolean;
+    stage: string;
+    progress: number;
+    subtitle?: string;
+  }>({
+    visible: false,
+    stage: 'Ses motoru hazırlanıyor…',
+    progress: 0,
+  });
 
   const [customDroneName, setCustomDroneName] = useState<string | null>(null);
   const [isDroneModelLoading, setIsDroneModelLoading] =
@@ -404,8 +415,27 @@ export function App(): React.ReactElement {
         saveSettings(next);
       }
       engine.setDifficulty(difficulty);
+      setLaunchLoading({
+        visible: true,
+        stage: 'Ses motoru hazırlanıyor…',
+        progress: 5,
+      });
       try {
-        await engine.startGame(mode, mapSource, difficulty, flightMode, aircraftId);
+        await engine.startGame(
+          mode,
+          mapSource,
+          difficulty,
+          flightMode,
+          aircraftId,
+          (stage: string, progress: number) => {
+            setLaunchLoading((prev) => ({
+              ...prev,
+              visible: true,
+              stage,
+              progress,
+            }));
+          }
+        );
       } catch (err: unknown) {
         const message =
           err instanceof Error
@@ -413,6 +443,11 @@ export function App(): React.ReactElement {
             : 'Harita yüklenirken bir hata oluştu. Lütfen geçerli bir 3D dosya seçin.';
         setMapLoadError(message);
         setIsMapLoading(false);
+      } finally {
+        setLaunchLoading((prev) => ({
+          ...prev,
+          visible: false,
+        }));
       }
     },
     []
@@ -541,7 +576,7 @@ export function App(): React.ReactElement {
       )}
 
       {/* Map Loading Overlay (preset switch or custom GLB/FBX/OBJ load) */}
-      {!isLoading && isMapLoading && (
+      {!isLoading && isMapLoading && !launchLoading.visible && (
         <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-[#0a0d12]/78">
           <div className="flex flex-col items-center gap-4 px-8 py-7 rounded-[3px] bg-[#0c0f14]/96 border border-[#262e38] shadow-2xl">
             <div className="relative h-9 w-9">
@@ -643,6 +678,12 @@ export function App(): React.ReactElement {
             onToggleFlightMode={handleToggleFlightMode}
           />
         )}
+      <LoadingOverlay
+        visible={launchLoading.visible}
+        stage={launchLoading.stage}
+        progress={launchLoading.progress}
+        subtitle={launchLoading.subtitle}
+      />
       <OrientationGuard />
     </div>
   );
