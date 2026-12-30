@@ -23,6 +23,22 @@ function clamp01(v: number): number {
   return Math.min(1, Math.max(0, v));
 }
 
+function formatExportEta(etaSec: number | null | undefined): string {
+  if (etaSec == null || !Number.isFinite(etaSec)) {
+    return 'Tahmini süre: Hesaplanıyor...';
+  }
+  if (etaSec < 1) {
+    return 'Kalan süre: < 1 sn';
+  }
+  const rounded = Math.max(1, Math.round(etaSec));
+  if (rounded >= 60) {
+    const mins = Math.floor(rounded / 60);
+    const secs = rounded % 60;
+    return `Kalan süre: ~${mins} dk ${secs} sn`;
+  }
+  return `Kalan süre: ~${rounded} sn`;
+}
+
 export const OSD_TEXT_STYLE: React.CSSProperties = {
   color: '#fafafa',
   textShadow:
@@ -527,6 +543,9 @@ export function BaseHud({
                         className="replay-progress-fill h-full w-full rounded-full bg-gradient-to-r from-emerald-500 via-emerald-300 to-white transition-transform duration-150 ease-out"
                         style={{ transform: `scaleX(${exportPct / 100})` }}
                       />
+                    </div>
+                    <div className="font-mono text-[11px] tracking-[0.12em] text-zinc-300 tabular-nums">
+                      {formatExportEta(exportState.etaSec)}
                     </div>
                   </div>
 
