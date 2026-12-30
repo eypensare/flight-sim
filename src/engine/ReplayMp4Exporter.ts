@@ -27,7 +27,11 @@ export interface OfflineMp4ExportParams {
   missileLaunches?: Array<{ time: number; weaponId?: 'hellfire' | 'maverick' }>;
   audioEngine: AudioEngine;
   sampleAudioTimeline: (stepSec: number) => OfflineReplayAudioSample[];
-  renderFrameAt: (timeSec: number, dt: number, frameExplosions: ReplayExplosionEvent[]) => void;
+  renderFrameAt: (
+    timeSec: number,
+    dt: number,
+    frameExplosions: ReplayExplosionEvent[]
+  ) => HTMLCanvasElement | void;
   onProgress: (progress01: number) => void;
   onStageChange?: (stage: ReplayExportStage, label: string) => void;
   isCancelled: () => boolean;
@@ -62,12 +66,31 @@ const H264_LEVELS: ReadonlyArray<{ hex: string; maxFs: number; maxMbps: number }
 
 const H264_PROFILES = ['6400', '4d00', '42e0', '4200'] as const;
 
+interface PickedH264Config {
+  config: VideoEncoderConfig;
+  usedSoftwareFallback: boolean;
+}
+
+function yieldToBrowserFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      typeof requestAnimationFrame === 'function'
+    ) {
+      requestAnimationFrame(() => setTimeout(resolve, 0));
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
+
 async function pickSupportedH264Config(
   width: number,
   height: number,
   fps: number,
   bitrate: number
-): Promise<VideoEncoderConfig | null> {
+): Promise<PickedH264Config | null> {
   // Ensure even dimensions for H.264
   const w = width & ~1;
   const h = height & ~1;
@@ -83,6 +106,7 @@ async function pickSupportedH264Config(
       ? validLevels
       : [...H264_LEVELS].reverse().slice(0, 4).map((l) => l.hex);
 
+  // Pass 1: Prefer hardware-accelerated H.264 encoding
   for (const level of orderedLevels) {
     for (const profile of H264_PROFILES) {
       const cfg: VideoEncoderConfig = {
@@ -92,14 +116,41 @@ async function pickSupportedH264Config(
         bitrate,
         framerate: fps,
         latencyMode: 'quality',
+        hardwareAcceleration: 'prefer-hardware',
       };
       try {
         const res = await VideoEncoder.isConfigSupported(cfg);
         if (res.supported) {
-          return cfg;
+          return { config: cfg, usedSoftwareFallback: false };
         }
       } catch {
         // Try next H.264 profile/level
+      }
+    }
+  }
+
+  // Pass 2: Fallback to browser default / software H.264 encoding
+  const fallbackModes: HardwareAcceleration[] = ['no-preference', 'prefer-software'];
+  for (const hwMode of fallbackModes) {
+    for (const level of orderedLevels) {
+      for (const profile of H264_PROFILES) {
+        const cfg: VideoEncoderConfig = {
+          codec: `avc1.${profile}${level}`,
+          width: w,
+          height: h,
+          bitrate,
+          framerate: fps,
+          latencyMode: 'quality',
+          hardwareAcceleration: hwMode,
+        };
+        try {
+          const res = await VideoEncoder.isConfigSupported(cfg);
+          if (res.supported) {
+            return { config: cfg, usedSoftwareFallback: true };
+          }
+        } catch {
+          // Try next H.264 profile/level
+        }
       }
     }
   }
@@ -162,21 +213,29 @@ export async function resolveSupportedMp4Preset(
 
   for (const cand of candidates) {
     const preset = buildReplayExportPreset(cand.res, cand.fps);
-    const videoConfig = await pickSupportedH264Config(
+    const picked = await pickSupportedH264Config(
       preset.width,
       preset.height,
       preset.fps,
       preset.videoBitsPerSecond
     );
-    if (videoConfig) {
+    if (picked) {
       const actualOpt =
         REPLAY_RESOLUTION_OPTIONS.find((r) => r.id === cand.res) ?? reqOpt;
       const isFallback =
         cand.res !== requestedResolution || cand.fps !== requestedFps;
-      const fallbackNotice = isFallback
-        ? `Donanım sınırı: ${reqOpt.label} ${requestedFps} FPS yerine ${actualOpt.label} ${cand.fps} FPS kullanılıyor`
-        : undefined;
-      return { preset, videoConfig, fallbackNotice };
+      const noticeParts: string[] = [];
+      if (isFallback) {
+        noticeParts.push(
+          `Donanım sınırı: ${reqOpt.label} ${requestedFps} FPS yerine ${actualOpt.label} ${cand.fps} FPS kullanılıyor`
+        );
+      }
+      if (picked.usedSoftwareFallback) {
+        noticeParts.push('CPU kodlama (yavaş olabilir)');
+      }
+      const fallbackNotice =
+        noticeParts.length > 0 ? noticeParts.join(' · ') : undefined;
+      return { preset, videoConfig: picked.config, fallbackNotice };
     }
   }
 
@@ -231,12 +290,14 @@ export async function exportReplayMp4Offline(
 
   const videoConfig =
     providedVideoConfig ??
-    (await pickSupportedH264Config(
-      preset.width,
-      preset.height,
-      preset.fps,
-      preset.videoBitsPerSecond
-    ));
+    (
+      await pickSupportedH264Config(
+        preset.width,
+        preset.height,
+        preset.fps,
+        preset.videoBitsPerSecond
+      )
+    )?.config;
   if (!videoConfig) {
     throw new Error('H.264 VideoEncoder desteklenmiyor.');
   }
@@ -321,6 +382,8 @@ export async function exportReplayMp4Offline(
 
   let prevTime = -0.0001;
   let lastYieldMs = performance.now();
+  let framesSinceYield = 0;
+  let lastReportedPct = -1;
 
   onStageChange?.('rendering_frames', 'Kareler işleniyor');
   onProgress(0.03);
@@ -343,8 +406,8 @@ export async function exportReplayMp4Offline(
       }
       prevTime = t;
 
-      // Render exact frame at fixed timestep (advancing explosion visuals cleanly!)
-      renderFrameAt(t, fixedDt, stepExplosions);
+      // Render exact frame at fixed timestep (return WebGL canvas directly when no HUD copy needed)
+      const sourceCanvas = renderFrameAt(t, fixedDt, stepExplosions) || canvas;
 
       // Backpressure guard so GPU/encoder queue never balloons in RAM
       while (videoEncoder.encodeQueueSize > 8 && !isCancelled() && !encoderError) {
@@ -357,19 +420,29 @@ export async function exportReplayMp4Offline(
       }
 
       const timestampUs = Math.round((i * 1_000_000) / fps);
-      const vf = new VideoFrame(canvas, {
+      const vf = new VideoFrame(sourceCanvas, {
         timestamp: timestampUs,
         duration: frameDurationUs,
       });
       videoEncoder.encode(vf, { keyFrame: i % fps === 0 });
       vf.close();
 
+      framesSinceYield++;
       const nowMs = performance.now();
-      if (nowMs - lastYieldMs >= 16 || i === totalFrames - 1) {
-        lastYieldMs = nowMs;
+      if (framesSinceYield >= 5 || nowMs - lastYieldMs >= 14 || i === totalFrames - 1) {
         const maxFramePct = hasAudio ? 0.88 : 0.96;
-        onProgress(Math.min(maxFramePct, 0.03 + ((i + 1) / totalFrames) * (maxFramePct - 0.03)));
-        await new Promise((r) => setTimeout(r, 0));
+        const pct = Math.min(
+          maxFramePct,
+          0.03 + ((i + 1) / totalFrames) * (maxFramePct - 0.03)
+        );
+        const intPct = Math.round(pct * 100);
+        if (intPct !== lastReportedPct || i === totalFrames - 1) {
+          lastReportedPct = intPct;
+          onProgress(pct);
+        }
+        await yieldToBrowserFrame();
+        framesSinceYield = 0;
+        lastYieldMs = performance.now();
       }
     }
 
@@ -408,11 +481,16 @@ export async function exportReplayMp4Offline(
         audioData.close();
 
         const nowMs = performance.now();
-        if (nowMs - lastYieldMs >= 16) {
-          lastYieldMs = nowMs;
+        if (nowMs - lastYieldMs >= 14) {
           const audioRatio = Math.min(1, (offset + frames) / Math.max(1, totalSamples));
-          onProgress(0.89 + audioRatio * 0.07);
-          await new Promise((r) => setTimeout(r, 0));
+          const pct = 0.89 + audioRatio * 0.07;
+          const intPct = Math.round(pct * 100);
+          if (intPct !== lastReportedPct) {
+            lastReportedPct = intPct;
+            onProgress(pct);
+          }
+          await yieldToBrowserFrame();
+          lastYieldMs = performance.now();
         }
       }
       await audioEncoder.flush();
