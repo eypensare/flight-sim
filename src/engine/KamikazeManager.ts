@@ -1036,7 +1036,7 @@ export class KamikazeManager {
 
   private pruneArchivedTargets(currentRecordTimeSec: number): void {
     if (this.archivedTargets.length === 0) return;
-    const cutoff = currentRecordTimeSec - 32;
+    const cutoff = currentRecordTimeSec - 1805;
     for (let i = this.archivedTargets.length - 1; i >= 0; i--) {
       const t = this.archivedTargets[i];
       if (t.destroyRecordTime < cutoff) {
