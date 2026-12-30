@@ -115,6 +115,7 @@ export interface InterpolatedReplayFrame {
 
 const SAMPLE_HZ = 60;
 const SAMPLE_INTERVAL = 1 / SAMPLE_HZ;
+const MIN_TRIM_CLIP_SEC = 0.5;
 const INITIAL_CAPACITY = SAMPLE_HZ * 60; // 3600 samples (60s @ 60Hz)
 const MAX_CAPACITY = SAMPLE_HZ * 60 * 30; // 108000 samples (30 min @ 60Hz)
 const MAX_SECONDS = MAX_CAPACITY / SAMPLE_HZ; // 1800s (30 min)
@@ -222,6 +223,8 @@ export class ReplayManager {
   private active = false;
   private paused = false;
   private playbackTimeSec = 0;
+  private trimStartSec = 0;
+  private trimEndSec = 0;
 
   private posA = new THREE.Vector3();
   private posB = new THREE.Vector3();
@@ -278,6 +281,8 @@ export class ReplayManager {
     this.active = false;
     this.paused = false;
     this.playbackTimeSec = 0;
+    this.trimStartSec = 0;
+    this.trimEndSec = 0;
   }
 
   public getPlaybackTimeSec(): number {
@@ -440,27 +445,41 @@ export class ReplayManager {
     return result;
   }
 
-  public getFlareEventsInWindow(
+  private filterEventsInWindow<T extends { time: number }>(
+    events: T[],
     prevTimeSec: number,
     currTimeSec: number
-  ): ReplayFlareEvent[] {
-    if (!this.active || this.count < 2 || this.flareEvents.length === 0) return [];
+  ): T[] {
+    if (!this.active || this.count < 2 || events.length === 0) return [];
     const duration = this.getDurationSec();
     const windowStart = this.recordedTimeSec - duration;
-    const hits: ReplayFlareEvent[] = [];
+    const loopStart = this.getTrimStartSec();
+    const loopEnd = this.getTrimEndSec();
+    const hits: T[] = [];
     const wrapped = currTimeSec < prevTimeSec;
-    for (const ev of this.flareEvents) {
+
+    for (const ev of events) {
       const rel = ev.time - windowStart;
-      if (rel < 0 || rel > duration) continue;
+      if (rel < loopStart || rel > loopEnd) continue;
       if (!wrapped) {
         if (rel > prevTimeSec && rel <= currTimeSec) {
           hits.push({ ...ev, time: rel });
         }
-      } else if (rel > prevTimeSec || rel <= currTimeSec) {
+      } else if (
+        (rel > prevTimeSec && rel <= loopEnd) ||
+        (rel >= loopStart && rel <= currTimeSec)
+      ) {
         hits.push({ ...ev, time: rel });
       }
     }
     return hits;
+  }
+
+  public getFlareEventsInWindow(
+    prevTimeSec: number,
+    currTimeSec: number
+  ): ReplayFlareEvent[] {
+    return this.filterEventsInWindow(this.flareEvents, prevTimeSec, currTimeSec);
   }
 
   public getAllProjectileFireEventsNormalized(): ReplayProjectileEvent[] {
@@ -484,26 +503,7 @@ export class ReplayManager {
     prevTimeSec: number,
     currTimeSec: number
   ): ReplayProjectileEvent[] {
-    if (!this.active || this.count < 2 || this.projectileFireEvents.length === 0) {
-      return [];
-    }
-    const duration = this.getDurationSec();
-    const windowStart = this.recordedTimeSec - duration;
-    const hits: ReplayProjectileEvent[] = [];
-    const wrapped = currTimeSec < prevTimeSec;
-
-    for (const ev of this.projectileFireEvents) {
-      const rel = ev.time - windowStart;
-      if (rel < 0 || rel > duration) continue;
-      if (!wrapped) {
-        if (rel > prevTimeSec && rel <= currTimeSec) {
-          hits.push({ ...ev, time: rel });
-        }
-      } else if (rel > prevTimeSec || rel <= currTimeSec) {
-        hits.push({ ...ev, time: rel });
-      }
-    }
-    return hits;
+    return this.filterEventsInWindow(this.projectileFireEvents, prevTimeSec, currTimeSec);
   }
 
   public getAllBombDropEventsNormalized(): ReplayBombDropEvent[] {
@@ -527,26 +527,7 @@ export class ReplayManager {
     prevTimeSec: number,
     currTimeSec: number
   ): ReplayBombDropEvent[] {
-    if (!this.active || this.count < 2 || this.bombDropEvents.length === 0) {
-      return [];
-    }
-    const duration = this.getDurationSec();
-    const windowStart = this.recordedTimeSec - duration;
-    const hits: ReplayBombDropEvent[] = [];
-    const wrapped = currTimeSec < prevTimeSec;
-
-    for (const ev of this.bombDropEvents) {
-      const rel = ev.time - windowStart;
-      if (rel < 0 || rel > duration) continue;
-      if (!wrapped) {
-        if (rel > prevTimeSec && rel <= currTimeSec) {
-          hits.push({ ...ev, time: rel });
-        }
-      } else if (rel > prevTimeSec || rel <= currTimeSec) {
-        hits.push({ ...ev, time: rel });
-      }
-    }
-    return hits;
+    return this.filterEventsInWindow(this.bombDropEvents, prevTimeSec, currTimeSec);
   }
 
   public getAllExplosionEventsNormalized(): ReplayExplosionEvent[] {
@@ -570,26 +551,7 @@ export class ReplayManager {
     prevTimeSec: number,
     currTimeSec: number
   ): ReplayExplosionEvent[] {
-    if (!this.active || this.count < 2 || this.explosionEvents.length === 0) {
-      return [];
-    }
-    const duration = this.getDurationSec();
-    const windowStart = this.recordedTimeSec - duration;
-    const hits: ReplayExplosionEvent[] = [];
-    const wrapped = currTimeSec < prevTimeSec;
-
-    for (const ev of this.explosionEvents) {
-      const rel = ev.time - windowStart;
-      if (rel < 0 || rel > duration) continue;
-      if (!wrapped) {
-        if (rel > prevTimeSec && rel <= currTimeSec) {
-          hits.push({ ...ev, time: rel });
-        }
-      } else if (rel > prevTimeSec || rel <= currTimeSec) {
-        hits.push({ ...ev, time: rel });
-      }
-    }
-    return hits;
+    return this.filterEventsInWindow(this.explosionEvents, prevTimeSec, currTimeSec);
   }
 
   public isActive(): boolean {
@@ -754,6 +716,8 @@ export class ReplayManager {
     this.active = true;
     this.paused = false;
     this.playbackTimeSec = 0;
+    this.trimStartSec = 0;
+    this.trimEndSec = this.getDurationSec();
     return true;
   }
 
@@ -768,20 +732,92 @@ export class ReplayManager {
     return this.paused;
   }
 
+  public setPaused(paused: boolean): void {
+    if (!this.active) return;
+    this.paused = paused;
+  }
+
+  public getTrimStartSec(): number {
+    return clamp(this.trimStartSec, 0, this.getDurationSec());
+  }
+
+  public getTrimEndSec(): number {
+    const dur = this.getDurationSec();
+    const minGap = Math.min(MIN_TRIM_CLIP_SEC, dur);
+    const start = this.getTrimStartSec();
+    const rawEnd = this.trimEndSec > 0 ? this.trimEndSec : dur;
+    return clamp(rawEnd, Math.min(dur, start + minGap), dur);
+  }
+
+  public setTrimRange(
+    inProgress01: number,
+    outProgress01: number,
+    editedHandle?: 'in' | 'out'
+  ): { startSec: number; endSec: number } {
+    const dur = this.getDurationSec();
+    const minGap = Math.min(MIN_TRIM_CLIP_SEC, dur);
+    const rawStart = clamp(inProgress01, 0, 1) * dur;
+    const rawEnd = clamp(outProgress01, 0, 1) * dur;
+
+    let start: number;
+    let end: number;
+    if (editedHandle === 'in') {
+      end = clamp(rawEnd, minGap, dur);
+      start = clamp(rawStart, 0, Math.max(0, end - minGap));
+    } else {
+      start = clamp(rawStart, 0, Math.max(0, dur - minGap));
+      end = clamp(rawEnd, Math.min(dur, start + minGap), dur);
+    }
+
+    this.trimStartSec = start;
+    this.trimEndSec = end;
+    return { startSec: start, endSec: end };
+  }
+
+  public isAllGoProInWindow(startSec: number, endSec: number): boolean {
+    if (this.count < 2) return false;
+    const iStart = Math.max(0, Math.floor(startSec / SAMPLE_INTERVAL));
+    const iEnd = Math.min(this.count - 1, Math.ceil(endSec / SAMPLE_INTERVAL));
+    const oldest = this.count < this.capacity ? 0 : this.writeIndex;
+    for (let i = iStart; i <= iEnd; i++) {
+      const r = (oldest + i) % this.capacity;
+      if (decodeCameraMode(this.cameraModeBuf[r]) !== 'gopro') {
+        return false;
+      }
+    }
+    return true;
+  }
+
   public seek(progress01: number): void {
     if (!this.active || this.count < 2) return;
     const duration = this.getDurationSec();
     this.playbackTimeSec = clamp(progress01, 0, 1) * duration;
   }
 
-  public advance(dt: number): InterpolatedReplayFrame | null {
+  public advance(
+    dt: number,
+    preventLoopWrap = false
+  ): InterpolatedReplayFrame | null {
     if (!this.active || this.count < 2) return null;
 
-    const duration = this.getDurationSec();
-    if (!this.paused && duration > 0 && dt > 0) {
+    const loopStart = this.getTrimStartSec();
+    const loopEnd = this.getTrimEndSec();
+    const clipSpan = loopEnd - loopStart;
+
+    if (!this.paused && clipSpan > 0 && dt > 0) {
+      if (this.playbackTimeSec < loopStart) {
+        this.playbackTimeSec = loopStart;
+      }
       this.playbackTimeSec += dt;
-      if (this.playbackTimeSec > duration) {
-        this.playbackTimeSec = this.playbackTimeSec % duration;
+      if (this.playbackTimeSec > loopEnd) {
+        if (preventLoopWrap) {
+          this.playbackTimeSec = loopEnd;
+        } else {
+          this.playbackTimeSec =
+            clipSpan > 0.0001
+              ? loopStart + ((this.playbackTimeSec - loopEnd) % clipSpan)
+              : loopStart;
+        }
       }
     }
 
@@ -859,12 +895,17 @@ export class ReplayManager {
 
   public getState(): ReplayState {
     if (!this.active || this.count < 2) {
+      const duration = this.getDurationSec();
       return {
         active: false,
         paused: false,
         currentTimeSec: 0,
-        durationSec: this.getDurationSec(),
+        durationSec: duration,
         progress: 0,
+        trimStartSec: 0,
+        trimEndSec: duration,
+        trimInProgress: 0,
+        trimOutProgress: 1,
         hasFrames: this.hasFrames(),
       };
     }
@@ -872,6 +913,10 @@ export class ReplayManager {
     const duration = this.getDurationSec();
     const current = clamp(this.playbackTimeSec, 0, duration);
     const progress = duration > 0 ? clamp(current / duration, 0, 1) : 0;
+    const trimStart = this.getTrimStartSec();
+    const trimEnd = this.getTrimEndSec();
+    const trimInProgress = duration > 0 ? clamp(trimStart / duration, 0, 1) : 0;
+    const trimOutProgress = duration > 0 ? clamp(trimEnd / duration, 0, 1) : 1;
 
     return {
       active: true,
@@ -879,6 +924,10 @@ export class ReplayManager {
       currentTimeSec: Math.round(current * 100) / 100,
       durationSec: Math.round(duration * 100) / 100,
       progress: Math.round(progress * 1000) / 1000,
+      trimStartSec: Math.round(trimStart * 100) / 100,
+      trimEndSec: Math.round(trimEnd * 100) / 100,
+      trimInProgress: Math.round(trimInProgress * 10000) / 10000,
+      trimOutProgress: Math.round(trimOutProgress * 10000) / 10000,
       hasFrames: this.hasFrames(),
     };
   }
