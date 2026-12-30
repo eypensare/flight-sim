@@ -14,18 +14,23 @@ import { PhysicsWorld } from './PhysicsWorld';
 import { DroneController } from './DroneController';
 import { FixedWingPhysics } from './FixedWingPhysics';
 import { BallisticsManager } from './BallisticsManager';
-import { ReplayManager, type InterpolatedReplayFrame } from './ReplayManager';
+import {
+  ReplayManager,
+  type InterpolatedReplayFrame,
+  type ReplaySampleInput,
+} from './ReplayManager';
 import { KamikazeManager } from './KamikazeManager';
 import { SihaHologramArrow } from './SihaHologramArrow';
 import { patchWebmDuration } from './webmDurationFix';
 import {
   exportReplayMp4Offline,
   isWebCodecsMp4Supported,
+  resolveSupportedMp4Preset,
 } from './ReplayMp4Exporter';
 import { renderHudToCanvas } from './ReplayHudRenderer';
 import {
   AIRCRAFT_CATALOG,
-  REPLAY_EXPORT_PRESETS,
+  buildReplayExportPreset,
   type AircraftAudioProfile,
   type AircraftId,
   type CameraMode,
@@ -43,7 +48,13 @@ import {
   type MapVisualSettings,
   type PlatformCategory,
   type ReplayExportFormat,
-  type ReplayExportQuality,
+  type ReplayExportFps,
+  type ReplayExportPreset,
+  type ReplayExportRange,
+  type ReplayExportResolution,
+  type ReplayExportStage,
+  type ReplayExportState,
+  type ReplayExportStatus,
   type TelemetryData,
 } from './types';
 
@@ -272,13 +283,23 @@ export class FpvEngine {
 
   // Latest replay interpolated frame when replay is active
   private currentReplayFrame: InterpolatedReplayFrame | null = null;
+  private replayEnteredFromCrash = false;
+  private crashRecordTailTimer = 0;
+  private crashFlightTimeSec = 0;
 
   // Replay MP4/WebM video export state
   private replayExportActive = false;
   private replayOfflineExporting = false;
   private replayExportCancelled = false;
-  private replayExportQuality: ReplayExportQuality = '1080p60';
+  private replayExportStatus: ReplayExportStatus = 'idle';
+  private replayExportResolution: ReplayExportResolution = '1080p';
+  private replayExportFps: ReplayExportFps = 60;
   private replayExportFormat: ReplayExportFormat = 'mp4';
+  private replayExportRange: ReplayExportRange = 'full';
+  private replayExportStage: ReplayExportStage | undefined = undefined;
+  private replayExportStageLabel: string | undefined = undefined;
+  private replayExportFallbackNotice: string | undefined = undefined;
+  private replayExportDismissTimer = 0;
   private replayExportElapsed = 0;
   private replayExportDuration = 0;
   private replayExportProgress = 0;
@@ -457,9 +478,14 @@ export class FpvEngine {
         this.audio.playImpact(strength * 0.85);
         if (this.platformCategory === 'jet' && this.difficulty === 'realistic' && impactSpeed > 18) {
           const pose = this.physics.getDronePose();
+          this.crashFlightTimeSec = this.fixedWing.getFlightTimeSec();
+          this.replay.forceRecordSample(
+            this.buildCurrentReplaySample(pose, pose.linvel.length() * 3.6)
+          );
           this.kamikaze.triggerExplosionVisual(pose.position.x, pose.position.y, pose.position.z, 1.25);
           this.audio.playWeaponSound('explosion_kamikaze', 1.1, pose.position);
           this.replay.recordExplosion(pose.position.x, pose.position.y, pose.position.z, 1.25, 'explosion_kamikaze');
+          this.crashRecordTailTimer = 1.2;
           this.audio.silenceAll();
           this.controller.setMotorsArmed(false);
           this.setPhase('crashed');
@@ -511,6 +537,12 @@ export class FpvEngine {
           this.handleKamikazeCrash();
           return;
         }
+        const pose = this.physics.getDronePose();
+        this.crashFlightTimeSec = this.controller.getFlightTimeSec();
+        this.replay.forceRecordSample(
+          this.buildCurrentReplaySample(pose, pose.linvel.length() * 3.6)
+        );
+        this.crashRecordTailTimer = 1.2;
         this.audio.silenceAll();
         this.setPhase('crashed');
         this.input.setPlaying(false);
@@ -532,13 +564,20 @@ export class FpvEngine {
         }
       },
       onPause: () => {
+        if (this.replayExportActive) {
+          this.cancelReplayExport();
+          return;
+        }
+        if (this.replayExportStatus === 'error' || this.replayExportStatus === 'completed') {
+          this.dismissReplayExportOverlay();
+          return;
+        }
+        if (this.replay.isActive()) {
+          this.exitReplay();
+          return;
+        }
         if (this.phase === 'playing') {
-          // If Instant Replay is active, Esc exits replay back to live flight!
-          if (this.replay.isActive()) {
-            this.exitReplay();
-          } else {
-            this.pause();
-          }
+          this.pause();
         } else if (this.phase === 'paused') {
           this.resume();
         }
@@ -564,7 +603,7 @@ export class FpvEngine {
         }
       },
       onCycleCamera: () => {
-        if (this.phase === 'playing') {
+        if (this.phase === 'playing' || this.replay.isActive()) {
           this.cycleCameraMode();
         }
       },
@@ -574,12 +613,12 @@ export class FpvEngine {
         }
       },
       onToggleReplay: () => {
-        if (this.phase === 'playing') {
+        if (this.phase === 'playing' || this.phase === 'crashed') {
           this.toggleReplay();
         }
       },
       onToggleReplayPause: () => {
-        if (this.phase === 'playing' && this.replay.isActive()) {
+        if ((this.phase === 'playing' || this.phase === 'crashed') && this.replay.isActive()) {
           this.toggleReplayPause();
         }
       },
@@ -685,7 +724,7 @@ export class FpvEngine {
         }
       },
       onWheelZoom: (deltaY: number) => {
-        if (this.phase !== 'playing') return;
+        if (this.phase !== 'playing' && !this.replay.isActive()) return;
         const normDelta = clamp(deltaY, -180, 180) / 100;
         if (this.cameraMode === 'gimbal') {
           const prevZoom = this.gimbalZoom;
@@ -777,9 +816,18 @@ export class FpvEngine {
     }
     this.replay.reset();
     this.currentReplayFrame = null;
+    this.replayEnteredFromCrash = false;
+    this.crashRecordTailTimer = 0;
+    this.crashFlightTimeSec = 0;
     this.replayCameraOverridden = false;
     this.replayLastPlaybackTime = 0;
     this.lastReplayGunshotTime = -1;
+    this.replayExportStatus = 'idle';
+    this.replayExportStage = undefined;
+    this.replayExportStageLabel = undefined;
+    this.replayExportFallbackNotice = undefined;
+    this.replayExportError = undefined;
+    this.replayExportDismissTimer = 0;
 
     this.audio.silenceAll();
     this.ballistics.clear();
@@ -829,7 +877,11 @@ export class FpvEngine {
 
   private handleKamikazeCrash(): void {
     const pose = this.physics.getDronePose();
+    this.crashFlightTimeSec = this.controller.getFlightTimeSec();
     this.kamikazeDronesRemaining = Math.max(0, this.kamikazeDronesRemaining - 1);
+    this.replay.forceRecordSample(
+      this.buildCurrentReplaySample(pose, pose.linvel.length() * 3.6)
+    );
     this.kamikaze.triggerExplosionVisual(pose.position.x, pose.position.y, pose.position.z, 1.0);
     this.replay.recordExplosion(pose.position.x, pose.position.y, pose.position.z, 1.0, 'explosion_kamikaze');
     this.audio.playWeaponSound('explosion_kamikaze', 0.95, pose.position);
@@ -1242,12 +1294,109 @@ export class FpvEngine {
     return nextTilt;
   }
 
+  private buildCurrentReplaySample(
+    pose: {
+      position: THREE.Vector3;
+      quaternion: THREE.Quaternion;
+      linvel: THREE.Vector3;
+    },
+    speedKmh: number,
+    overrides?: Partial<ReplaySampleInput>
+  ): ReplaySampleInput {
+    const angles = this.controller.computeEulerAnglesDeg(pose.quaternion);
+    const ammoTuple = this.isFixedWingActive ? this.ballistics.getAmmoTuple() : [0, 0, 0, 0];
+    const fwSnap = this.isFixedWingActive ? this.fixedWing.getTelemetrySnapshot() : null;
+    return {
+      position: pose.position,
+      velocity: pose.linvel,
+      quaternion: pose.quaternion,
+      throttle: this.isFixedWingActive ? this.fixedWing.getThrottle() : this.controller.getThrottle(),
+      speedKmh,
+      altitudeM: Math.max(0, pose.position.y),
+      pitchDeg: angles.pitchDeg,
+      rollDeg: angles.rollDeg,
+      headingDeg: angles.headingDeg,
+      flightMode: this.controller.getFlightMode(),
+      motorsArmed: this.controller.isMotorsArmed(),
+      droneVisible: !this.kamikazeHitPending && this.kamikazeRespawnCamTimer <= 0,
+      cameraMode: this.cameraMode,
+      gimbalYaw: this.gimbalYawOffset,
+      gimbalPitch: this.gimbalPitchDeg,
+      gimbalZoom: this.gimbalZoom,
+      flirEnabled: this.flirEnabled,
+      laserActive: this.cameraMode === 'gimbal' && this.laserEnabled && this.laserTargetDistM > 0,
+      laserDistM: this.laserTargetDistM,
+      afterburner: this.isFixedWingActive ? this.fixedWing.getAfterburner() : 0,
+      gForce: fwSnap ? fwSnap.gForce : 1,
+      aoaDeg: fwSnap ? fwSnap.aoaDeg : 0,
+      mach: fwSnap ? fwSnap.mach : 0,
+      airspeedKts: fwSnap ? fwSnap.airspeedKts : speedKmh / 1.852,
+      stallWarning: fwSnap ? fwSnap.stallWarning : false,
+      sihaFlightMode: fwSnap ? fwSnap.sihaFlightMode : 'CRUISE',
+      activeWeaponIdx: this.isFixedWingActive ? this.ballistics.getActiveSlotIndex() : 0,
+      ammo0: ammoTuple[0],
+      ammo1: ammoTuple[1],
+      ammo2: ammoTuple[2],
+      ammo3: ammoTuple[3],
+      kamikazeDestroyed: this.kamikaze.getDestroyedCount(),
+      kamikazeDronesRem: this.kamikazeDronesRemaining,
+      sihaDestroyed: this.kamikaze.getDestroyedCount(),
+      ...overrides,
+    };
+  }
+
+  private buildReplayExportState(): ReplayExportState {
+    return {
+      status: this.replayExportStatus,
+      recording: this.replayExportActive,
+      resolution: this.replayExportResolution,
+      fps: this.replayExportFps,
+      format: this.replayExportFormat,
+      range: this.replayExportRange,
+      progress: this.replayExportActive
+        ? clamp(this.replayExportProgress, 0, 1)
+        : this.replayExportStatus === 'completed'
+          ? 1
+          : 0,
+      stage: this.replayExportStage,
+      stageLabel: this.replayExportStageLabel,
+      fallbackNotice: this.replayExportFallbackNotice,
+      error: this.replayExportError,
+    };
+  }
+
+  private dismissReplayExportOverlay(): void {
+    this.replayExportDismissTimer = 0;
+    this.replayExportStatus = 'idle';
+    this.replayExportStage = undefined;
+    this.replayExportStageLabel = undefined;
+    this.replayExportFallbackNotice = undefined;
+    this.replayExportError = undefined;
+    this.replayExportProgress = 0;
+    this.emitTelemetryNow();
+  }
+
   public toggleReplay(): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'crashed') return;
 
     if (this.replay.isActive()) {
       this.exitReplay();
       return;
+    }
+
+    if (this.phase === 'crashed' && this.crashRecordTailTimer > 0) {
+      const padFrames = Math.min(72, Math.ceil(this.crashRecordTailTimer * 60));
+      const pose = this.physics.getDronePose();
+      const staticSample = this.buildCurrentReplaySample(pose, 0, {
+        motorsArmed: false,
+        throttle: 0,
+        afterburner: 0,
+        speedKmh: 0,
+      });
+      for (let i = 0; i < padFrames; i++) {
+        this.replay.forceRecordSample(staticSample);
+      }
+      this.crashRecordTailTimer = 0;
     }
 
     if (!this.replay.startReplay()) {
@@ -1257,10 +1406,17 @@ export class FpvEngine {
       return;
     }
 
+    this.replayEnteredFromCrash = this.phase === 'crashed';
     this.input.setReplayActive(true);
     this.input.exitPointerLock();
     this.replayCameraOverridden = false;
     this.replayLastPlaybackTime = 0;
+    this.replayExportStatus = 'idle';
+    this.replayExportStage = undefined;
+    this.replayExportStageLabel = undefined;
+    this.replayExportFallbackNotice = undefined;
+    this.replayExportError = undefined;
+    this.replayExportDismissTimer = 0;
     this.kamikaze.setLiveBombsVisible(false);
     this.kamikaze.clearReplayBombs();
     this.kamikaze.resetExplosionPool();
@@ -1294,6 +1450,15 @@ export class FpvEngine {
     if (this.replayExportActive) {
       this.cancelReplayExport();
     }
+    const returnedToCrash = this.replayEnteredFromCrash;
+    this.replayEnteredFromCrash = false;
+    this.replayExportDismissTimer = 0;
+    this.replayExportStatus = 'idle';
+    this.replayExportStage = undefined;
+    this.replayExportStageLabel = undefined;
+    this.replayExportFallbackNotice = undefined;
+    this.replayExportError = undefined;
+
     this.replay.exitReplay();
     this.currentReplayFrame = null;
     this.replayCameraOverridden = false;
@@ -1307,6 +1472,38 @@ export class FpvEngine {
     this.ballistics.clearReplayProjectiles();
     this.ballistics.setLiveProjectilesVisible(true);
     this.droneModel?.clearTrails();
+
+    if (returnedToCrash) {
+      this.audio.silenceAll();
+      this.input.setPlaying(false);
+      this.input.exitPointerLock();
+      if (this.droneModel) {
+        if (this.mode === 'kamikaze') {
+          this.droneModel.root.visible = false;
+        } else {
+          this.droneModel.root.visible = this.cameraMode !== 'gimbal';
+          this.droneModel.root.position.copy(pose.position);
+          this.droneModel.root.quaternion.copy(pose.quaternion);
+        }
+      }
+      this.updateCockpitMeshVisibility();
+      if (this.mode === 'kamikaze') {
+        const boomPos = this.kamikaze.getLastExplosionPosition();
+        this.camera.position.set(
+          boomPos.x + Math.sin(this.kamikazeImpactOrbitAngle) * 18,
+          boomPos.y + 9,
+          boomPos.z + Math.cos(this.kamikazeImpactOrbitAngle) * 18
+        );
+        this.camera.up.set(0, 1, 0);
+        this.camera.lookAt(boomPos);
+      } else {
+        this.updateActiveCamera(0.016, pose.position, pose.quaternion, pose.linvel.length() * 3.6);
+      }
+      this.statusBannerTimer = 0;
+      this.emitTelemetryNow();
+      return;
+    }
+
     if (this.mode === 'siha' && !this.isFixedWingActive) {
       this.kamikaze.updateCcipMarker(pose.position, pose.linvel, true);
     }
@@ -1346,30 +1543,61 @@ export class FpvEngine {
   }
 
   public startReplayExport(
-    quality: ReplayExportQuality,
-    requestedFormat: ReplayExportFormat = 'mp4'
+    resolution: ReplayExportResolution,
+    fps: ReplayExportFps,
+    requestedFormat: ReplayExportFormat = 'mp4',
+    range: ReplayExportRange = 'full'
   ): void {
     if (!this.replay.isActive() || this.replayExportActive) return;
 
-    this.replayExportError = undefined;
-    this.replayExportQuality = quality;
-    this.replayExportProgress = 0;
-
-    const preset =
-      REPLAY_EXPORT_PRESETS.find((p) => p.id === quality) ??
-      REPLAY_EXPORT_PRESETS[1];
-
     const state = this.replay.getState();
-    const duration = Math.max(0.25, state.durationSec);
+    const totalDuration = Math.max(0.25, state.durationSec);
+    const effectiveRange: ReplayExportRange = totalDuration <= 30 ? 'full' : range;
+    const startOffsetSec = effectiveRange === 'last30' ? Math.max(0, totalDuration - 30) : 0;
+    const clipDuration = Math.max(0.25, totalDuration - startOffsetSec);
+
+    this.replayExportError = undefined;
+    this.replayExportFallbackNotice = undefined;
+    this.replayExportDismissTimer = 0;
+    this.replayExportResolution = resolution;
+    this.replayExportFps = fps;
+    this.replayExportFormat = requestedFormat;
+    this.replayExportRange = effectiveRange;
+    this.replayExportStatus = 'recording';
+    this.replayExportStage = 'preparing';
+    this.replayExportStageLabel = 'Donanım desteği kontrol ediliyor';
+    this.replayExportProgress = 0;
 
     // Path A: True Zero-Drop Frame-by-Frame Offline MP4 Export via WebCodecs + mp4-muxer
     if (requestedFormat === 'mp4' && isWebCodecsMp4Supported()) {
-      void this.runOfflineMp4Export(preset, duration);
+      void this.runOfflineMp4Export(
+        resolution,
+        fps,
+        startOffsetSec,
+        clipDuration,
+        totalDuration
+      );
       return;
     }
 
     // Path B: Real-time MediaRecorder Export (WebM with EBML duration fix, or MP4 fallback) + Game Audio
-    this.startMediaRecorderExport(preset, duration, requestedFormat);
+    const preset = this.clampPresetToMaxTexture(buildReplayExportPreset(resolution, fps));
+    this.startMediaRecorderExport(
+      preset,
+      startOffsetSec,
+      clipDuration,
+      totalDuration,
+      requestedFormat
+    );
+  }
+
+  private clampPresetToMaxTexture(preset: ReplayExportPreset): ReplayExportPreset {
+    const maxTex = this.renderer.capabilities.maxTextureSize || 4096;
+    if (preset.width <= maxTex && preset.height <= maxTex) return preset;
+    const scale = maxTex / Math.max(preset.width, preset.height);
+    const w = Math.max(2, Math.floor(preset.width * scale) & ~1);
+    const h = Math.max(2, Math.floor(preset.height * scale) & ~1);
+    return { ...preset, width: w, height: h };
   }
 
   private setupExportCompositeCanvas(width: number, height: number): HTMLCanvasElement {
@@ -1393,16 +1621,74 @@ export class FpvEngine {
   }
 
   private async runOfflineMp4Export(
-    preset: (typeof REPLAY_EXPORT_PRESETS)[number],
-    duration: number
+    requestedResolution: ReplayExportResolution,
+    requestedFps: ReplayExportFps,
+    startOffsetSec: number,
+    clipDuration: number,
+    totalDuration: number
   ): Promise<void> {
     this.replayExportActive = true;
     this.replayOfflineExporting = true;
     this.replayExportCancelled = false;
+    this.replayExportStatus = 'recording';
     this.replayExportFormat = 'mp4';
     this.replayExportElapsed = 0;
-    this.replayExportDuration = duration;
+    this.replayExportDuration = clipDuration;
     this.replayExportProgress = 0;
+    this.replayExportStage = 'preparing';
+    this.replayExportStageLabel = 'Donanım desteği kontrol ediliyor';
+    this.emitTelemetryNow();
+
+    const maxTex = this.renderer.capabilities.maxTextureSize || 4096;
+    const resolved = await resolveSupportedMp4Preset(
+      requestedResolution,
+      requestedFps,
+      maxTex
+    );
+
+    if (this.replayExportCancelled || this.disposed) {
+      this.replayOfflineExporting = false;
+      this.replayExportActive = false;
+      this.replayExportStatus = 'idle';
+      this.replayExportStage = undefined;
+      this.replayExportStageLabel = undefined;
+      this.replayExportFallbackNotice = undefined;
+      this.replayExportProgress = 0;
+      if (!this.disposed) {
+        this.statusBanner = 'KAYIT İPTAL EDİLDİ';
+        this.statusBannerTimer = 1.8;
+        this.emitTelemetryNow();
+      }
+      return;
+    }
+
+    if (!resolved) {
+      this.replayOfflineExporting = false;
+      this.replayExportActive = false;
+      const fallbackPreset = this.clampPresetToMaxTexture(
+        buildReplayExportPreset(requestedResolution, requestedFps)
+      );
+      this.startMediaRecorderExport(
+        fallbackPreset,
+        startOffsetSec,
+        clipDuration,
+        totalDuration,
+        'mp4'
+      );
+      return;
+    }
+
+    const { preset, videoConfig, fallbackNotice } = resolved;
+    this.replayExportResolution = preset.resolution;
+    this.replayExportFps = preset.fps;
+    this.replayExportFallbackNotice = fallbackNotice;
+    if (fallbackNotice) {
+      this.statusBanner = fallbackNotice;
+      this.statusBannerTimer = 3.6;
+    } else {
+      this.statusBanner = `MP4 İŞLENİYOR · ${preset.id.toUpperCase()}`;
+      this.statusBannerTimer = 2.4;
+    }
 
     if (this.bloomPass) {
       this.replayExportPrevBloomEnabled = this.bloomPass.enabled;
@@ -1425,10 +1711,25 @@ export class FpvEngine {
     this.ballistics.clearReplayProjectiles();
     this.droneModel?.clearTrails();
     this.chaseInitialized = false;
-    const explosions = this.replay.getAllExplosionEventsNormalized();
-    const bombDrops = this.replay.getAllBombDropEventsNormalized();
-    const projEvents = this.replay.getAllProjectileFireEventsNormalized();
-    const flareEvents = this.replay.getAllFlareEventsNormalized();
+
+    const clipEndSec = startOffsetSec + clipDuration + 0.05;
+    const explosions = this.replay
+      .getAllExplosionEventsNormalized()
+      .filter((ev) => ev.time >= startOffsetSec && ev.time <= clipEndSec)
+      .map((ev) => ({ ...ev, time: ev.time - startOffsetSec }));
+    const bombDrops = this.replay
+      .getAllBombDropEventsNormalized()
+      .filter((ev) => ev.time >= startOffsetSec && ev.time <= clipEndSec)
+      .map((ev) => ({ ...ev, time: ev.time - startOffsetSec }));
+    const projEvents = this.replay
+      .getAllProjectileFireEventsNormalized()
+      .filter((ev) => ev.time >= startOffsetSec && ev.time <= clipEndSec)
+      .map((ev) => ({ ...ev, time: ev.time - startOffsetSec }));
+    const flareEvents = this.replay
+      .getAllFlareEventsNormalized()
+      .filter((ev) => ev.time >= startOffsetSec && ev.time <= clipEndSec)
+      .map((ev) => ({ ...ev, time: ev.time - startOffsetSec }));
+
     const gunshots: Array<{ time: number; caliber: '20mm' | '30mm' }> = [];
     let lastDedupGunTime = -1;
     for (const p of projEvents) {
@@ -1447,15 +1748,14 @@ export class FpvEngine {
       .map((p) => ({ time: p.time, weaponId: p.weaponId }));
     let prevEventT = -0.0001;
 
-    this.statusBanner = `MP4 İŞLENİYOR · ${preset.id.toUpperCase()}`;
-    this.statusBannerTimer = 2.4;
     this.emitTelemetryNow();
 
     try {
       const blob = await exportReplayMp4Offline({
         canvas: compositeCanvas,
         preset,
-        durationSec: duration,
+        videoConfig,
+        durationSec: clipDuration,
         droneProfile: this.settings.droneProfile,
         audioProfile: getAudioProfileForAircraft(this.aircraftId),
         aircraftId: this.aircraftId,
@@ -1471,8 +1771,8 @@ export class FpvEngine {
             motorsArmed: boolean;
             afterburner: number;
           }> = [];
-          for (let t = 0; t <= duration; t += stepSec) {
-            const f = this.replay.sampleAtTime(t);
+          for (let t = 0; t <= clipDuration; t += stepSec) {
+            const f = this.replay.sampleAtTime(startOffsetSec + t);
             if (f) {
               out.push({
                 timeSec: t,
@@ -1486,6 +1786,7 @@ export class FpvEngine {
           return out;
         },
         renderFrameAt: (timeSec, fixedDt, stepExplosions) => {
+          const absClipTime = startOffsetSec + timeSec;
           for (const bd of bombDrops) {
             if (bd.time > prevEventT && bd.time <= timeSec) {
               this.kamikaze.triggerReplayBombVisual(bd.x, bd.y, bd.z, bd.vx, bd.vy, bd.vz);
@@ -1509,10 +1810,10 @@ export class FpvEngine {
             this.kamikaze.triggerExplosionVisual(ev.x, ev.y, ev.z, ev.scale);
           }
 
-          const frame = this.replay.sampleAtTime(timeSec);
+          const frame = this.replay.sampleAtTime(absClipTime);
           if (frame) {
             this.currentReplayFrame = frame;
-            this.syncDroneAndCameraFromFrame(frame, fixedDt, timeSec);
+            this.syncDroneAndCameraFromFrame(frame, fixedDt, absClipTime);
           }
 
           this.kamikaze.updateVisuals(fixedDt, true);
@@ -1521,12 +1822,19 @@ export class FpvEngine {
           this.currentMap?.update(fixedDt, this.getActiveRenderPose().position);
           this.render();
           if (frame) {
-            this.compositeExportFrame(frame, timeSec);
+            this.compositeExportFrame(frame, absClipTime);
+          }
+        },
+        onStageChange: (stage, label) => {
+          this.replayExportStage = stage;
+          this.replayExportStageLabel = label;
+          if (!this.disposed) {
+            this.emitTelemetryNow();
           }
         },
         onProgress: (p) => {
           this.replayExportProgress = p;
-          this.replayExportElapsed = p * duration;
+          this.replayExportElapsed = p * clipDuration;
           if (!this.disposed) {
             this.emitTelemetryNow();
           }
@@ -1536,15 +1844,24 @@ export class FpvEngine {
 
       this.replayOfflineExporting = false;
       this.replayExportActive = false;
-      this.replayExportProgress = 0;
       this.restoreRendererAfterExport();
 
       if (blob && !this.replayExportCancelled && !this.disposed) {
         this.triggerVideoDownload(blob, preset.id, 'mp4');
+        this.replayExportStatus = 'completed';
+        this.replayExportStage = 'done';
+        this.replayExportStageLabel = 'Dosya indirildi';
+        this.replayExportProgress = 1;
+        this.replayExportDismissTimer = 2.8;
         this.statusBanner = `VİDEO İNDİRİLDİ (${preset.id.toUpperCase()} · MP4)`;
         this.statusBannerTimer = 2.6;
         this.emitTelemetryNow();
       } else if (this.replayExportCancelled && !this.disposed) {
+        this.replayExportStatus = 'idle';
+        this.replayExportStage = undefined;
+        this.replayExportStageLabel = undefined;
+        this.replayExportFallbackNotice = undefined;
+        this.replayExportProgress = 0;
         this.statusBanner = 'KAYIT İPTAL EDİLDİ';
         this.statusBannerTimer = 1.8;
         this.emitTelemetryNow();
@@ -1556,7 +1873,19 @@ export class FpvEngine {
       this.restoreRendererAfterExport();
 
       if (!this.disposed && !this.replayExportCancelled) {
-        this.startMediaRecorderExport(preset, duration, 'mp4');
+        this.startMediaRecorderExport(
+          preset,
+          startOffsetSec,
+          clipDuration,
+          totalDuration,
+          'mp4'
+        );
+      } else if (!this.disposed) {
+        this.replayExportStatus = 'idle';
+        this.replayExportStage = undefined;
+        this.replayExportStageLabel = undefined;
+        this.replayExportFallbackNotice = undefined;
+        this.emitTelemetryNow();
       }
     }
   }
@@ -1578,8 +1907,10 @@ export class FpvEngine {
   }
 
   private startMediaRecorderExport(
-    preset: (typeof REPLAY_EXPORT_PRESETS)[number],
-    duration: number,
+    preset: ReplayExportPreset,
+    startOffsetSec: number,
+    clipDuration: number,
+    totalDuration: number,
     requestedFormat: ReplayExportFormat
   ): void {
     const canvas = this.renderer.domElement;
@@ -1587,7 +1918,10 @@ export class FpvEngine {
       typeof MediaRecorder === 'undefined' ||
       typeof canvas.captureStream !== 'function'
     ) {
+      this.replayExportStatus = 'error';
+      this.replayExportActive = false;
       this.replayExportError = 'Tarayıcı MediaRecorder / captureStream desteklemiyor.';
+      this.replayExportDismissTimer = 3.5;
       this.statusBanner = 'KAYIT DESTEKLENMİYOR';
       this.statusBannerTimer = 2.4;
       this.emitTelemetryNow();
@@ -1625,9 +1959,15 @@ export class FpvEngine {
     }
 
     this.replayExportFormat = actualFormat;
+    this.replayExportResolution = preset.resolution;
+    this.replayExportFps = preset.fps;
+    if (fellBackToWebm) {
+      this.replayExportFallbackNotice = 'MP4 desteklenmediği için WebM olarak kaydediliyor';
+    }
 
-    // Rewind replay to 0 and ensure playback is running
-    this.replay.seek(0);
+    // Seek replay to selected clip start and ensure playback is running
+    const startProgress = totalDuration > 0 ? clamp(startOffsetSec / totalDuration, 0, 1) : 0;
+    this.replay.seek(startProgress);
     if (this.replay.isPaused()) {
       this.replay.togglePause();
     }
@@ -1639,8 +1979,11 @@ export class FpvEngine {
     this.replayExportActive = true;
     this.replayOfflineExporting = false;
     this.replayExportCancelled = false;
+    this.replayExportStatus = 'recording';
+    this.replayExportStage = 'realtime_recording';
+    this.replayExportStageLabel = 'Kareler ve ses kaydediliyor';
     this.replayExportElapsed = 0;
-    this.replayExportDuration = duration;
+    this.replayExportDuration = clipDuration;
     this.replayExportProgress = 0;
     this.replayExportChunks = [];
 
@@ -1705,11 +2048,14 @@ export class FpvEngine {
 
       recorder.onerror = () => {
         this.replayExportError = 'Video kaydı sırasında hata oluştu.';
-        this.finishReplayExport(true);
+        this.replayExportStatus = 'error';
+        this.replayExportDismissTimer = 3.5;
+        this.finishReplayExport(true, true);
       };
 
       recorder.onstop = () => {
         const wasCancelled = this.replayExportCancelled;
+        const hadError = this.replayExportStatus === 'error';
         const chunks = this.replayExportChunks;
         const recordedMs = Math.max(250, Math.round(this.replayExportElapsed * 1000));
         this.replayExportChunks = [];
@@ -1724,11 +2070,15 @@ export class FpvEngine {
         this.replayExportRecorder = null;
         this.replayExportActive = false;
         this.replayExportElapsed = 0;
-        this.replayExportProgress = 0;
 
         this.restoreRendererAfterExport();
 
-        if (!wasCancelled && chunks.length > 0 && !this.disposed) {
+        if (!wasCancelled && !hadError && chunks.length > 0 && !this.disposed) {
+          this.replayExportStage = 'finalizing';
+          this.replayExportStageLabel = 'Dosya hazırlanıyor';
+          this.replayExportProgress = 0.98;
+          this.emitTelemetryNow();
+
           const fallbackType = actualFormat === 'mp4' ? 'video/mp4' : 'video/webm';
           const rawBlob = new Blob(chunks, { type: mimeType || fallbackType });
 
@@ -1736,6 +2086,12 @@ export class FpvEngine {
             if (this.disposed) return;
             const ext = actualFormat === 'mp4' ? 'mp4' : 'webm';
             this.triggerVideoDownload(finalBlob, preset.id, ext);
+
+            this.replayExportStatus = 'completed';
+            this.replayExportStage = 'done';
+            this.replayExportStageLabel = 'Dosya indirildi';
+            this.replayExportProgress = 1;
+            this.replayExportDismissTimer = 2.8;
 
             this.statusBanner = `VİDEO İNDİRİLDİ (${preset.id.toUpperCase()} · ${ext.toUpperCase()})`;
             this.statusBannerTimer = 2.6;
@@ -1747,9 +2103,17 @@ export class FpvEngine {
           } else {
             finalizeDownload(rawBlob);
           }
-        } else if (wasCancelled && !this.disposed) {
+        } else if (wasCancelled && !hadError && !this.disposed) {
+          this.replayExportStatus = 'idle';
+          this.replayExportStage = undefined;
+          this.replayExportStageLabel = undefined;
+          this.replayExportFallbackNotice = undefined;
+          this.replayExportProgress = 0;
           this.statusBanner = 'KAYIT İPTAL EDİLDİ';
           this.statusBannerTimer = 1.8;
+          this.emitTelemetryNow();
+        } else if (hadError && !this.disposed) {
+          this.replayExportProgress = 0;
           this.emitTelemetryNow();
         }
       };
@@ -1765,7 +2129,9 @@ export class FpvEngine {
     } catch {
       this.replayExportActive = false;
       this.replayExportVideoTrack = null;
+      this.replayExportStatus = 'error';
       this.replayExportError = 'MediaRecorder başlatılamadı.';
+      this.replayExportDismissTimer = 3.5;
       this.restoreRendererAfterExport();
       this.statusBanner = 'KAYIT BAŞLATILAMADI';
       this.statusBannerTimer = 2.2;
@@ -1774,6 +2140,10 @@ export class FpvEngine {
   }
 
   public cancelReplayExport(): void {
+    if (this.replayExportStatus === 'error' || this.replayExportStatus === 'completed') {
+      this.dismissReplayExportOverlay();
+      return;
+    }
     if (!this.replayExportActive) return;
     if (this.replayOfflineExporting) {
       this.replayExportCancelled = true;
@@ -1782,7 +2152,7 @@ export class FpvEngine {
     this.finishReplayExport(true);
   }
 
-  private finishReplayExport(cancelled: boolean): void {
+  private finishReplayExport(cancelled: boolean, keepError = false): void {
     this.replayExportCancelled = cancelled;
     const rec = this.replayExportRecorder;
     if (rec && rec.state !== 'inactive') {
@@ -1791,6 +2161,12 @@ export class FpvEngine {
       } catch {
         this.replayExportActive = false;
         this.replayExportVideoTrack = null;
+        if (!keepError && cancelled) {
+          this.replayExportStatus = 'idle';
+          this.replayExportStage = undefined;
+          this.replayExportStageLabel = undefined;
+          this.replayExportFallbackNotice = undefined;
+        }
         this.restoreRendererAfterExport();
       }
     } else {
@@ -1803,6 +2179,12 @@ export class FpvEngine {
       this.replayExportVideoTrack = null;
       this.replayExportRecorder = null;
       this.replayExportActive = false;
+      if (!keepError && cancelled) {
+        this.replayExportStatus = 'idle';
+        this.replayExportStage = undefined;
+        this.replayExportStageLabel = undefined;
+        this.replayExportFallbackNotice = undefined;
+      }
       this.restoreRendererAfterExport();
       if (!this.disposed) {
         this.emitTelemetryNow();
@@ -2244,6 +2626,19 @@ export class FpvEngine {
       this.statusBannerTimer = Math.max(0, this.statusBannerTimer - dt);
     }
 
+    if (this.replayExportDismissTimer > 0) {
+      this.replayExportDismissTimer = Math.max(0, this.replayExportDismissTimer - dt);
+      if (this.replayExportDismissTimer === 0 && !this.replayExportActive) {
+        this.replayExportStatus = 'idle';
+        this.replayExportStage = undefined;
+        this.replayExportStageLabel = undefined;
+        this.replayExportFallbackNotice = undefined;
+        this.replayExportError = undefined;
+        this.replayExportProgress = 0;
+        this.emitTelemetryNow();
+      }
+    }
+
     // --- Instant Replay Playback Branch ---
     if (this.replay.isActive()) {
       const prevReplayTime = this.replay.getPlaybackTimeSec();
@@ -2565,47 +2960,19 @@ export class FpvEngine {
       );
     }
 
-    // Record 60Hz sample into 30-second ring buffer during active live flight
+    // Record 60Hz full-flight sample during live flight + brief post-crash tail
     if (this.phase === 'playing') {
-      const angles = this.controller.computeEulerAnglesDeg(pose.quaternion);
-      const ammoTuple = this.isFixedWingActive ? this.ballistics.getAmmoTuple() : [0, 0, 0, 0];
-      const fwSnap = this.isFixedWingActive ? this.fixedWing.getTelemetrySnapshot() : null;
-      this.replay.recordStep(dt, {
-        position: pose.position,
-        velocity: pose.linvel,
-        quaternion: pose.quaternion,
-        throttle: this.isFixedWingActive ? this.fixedWing.getThrottle() : this.controller.getThrottle(),
-        speedKmh,
-        altitudeM: Math.max(0, pose.position.y),
-        pitchDeg: angles.pitchDeg,
-        rollDeg: angles.rollDeg,
-        headingDeg: angles.headingDeg,
-        flightMode: this.controller.getFlightMode(),
-        motorsArmed: this.controller.isMotorsArmed(),
-        droneVisible: !this.kamikazeHitPending && this.kamikazeRespawnCamTimer <= 0,
-        cameraMode: this.cameraMode,
-        gimbalYaw: this.gimbalYawOffset,
-        gimbalPitch: this.gimbalPitchDeg,
-        gimbalZoom: this.gimbalZoom,
-        flirEnabled: this.flirEnabled,
-        laserActive: this.cameraMode === 'gimbal' && this.laserEnabled && this.laserTargetDistM > 0,
-        laserDistM: this.laserTargetDistM,
-        afterburner: this.isFixedWingActive ? this.fixedWing.getAfterburner() : 0,
-        gForce: fwSnap ? fwSnap.gForce : 1,
-        aoaDeg: fwSnap ? fwSnap.aoaDeg : 0,
-        mach: fwSnap ? fwSnap.mach : 0,
-        airspeedKts: fwSnap ? fwSnap.airspeedKts : speedKmh / 1.852,
-        stallWarning: fwSnap ? fwSnap.stallWarning : false,
-        sihaFlightMode: fwSnap ? fwSnap.sihaFlightMode : 'CRUISE',
-        activeWeaponIdx: this.isFixedWingActive ? this.ballistics.getActiveSlotIndex() : 0,
-        ammo0: ammoTuple[0],
-        ammo1: ammoTuple[1],
-        ammo2: ammoTuple[2],
-        ammo3: ammoTuple[3],
-        kamikazeDestroyed: this.kamikaze.getDestroyedCount(),
-        kamikazeDronesRem: this.kamikazeDronesRemaining,
-        sihaDestroyed: this.kamikaze.getDestroyedCount(),
-      });
+      this.replay.recordStep(dt, this.buildCurrentReplaySample(pose, speedKmh));
+    } else if (this.phase === 'crashed' && this.crashRecordTailTimer > 0) {
+      this.crashRecordTailTimer = Math.max(0, this.crashRecordTailTimer - dt);
+      this.replay.recordStep(
+        dt,
+        this.buildCurrentReplaySample(pose, speedKmh, {
+          motorsArmed: false,
+          throttle: 0,
+          afterburner: 0,
+        })
+      );
     }
 
     // --- Kamikaze Multi-Target Hit Check & Auto-Respawn ---
@@ -2722,20 +3089,40 @@ export class FpvEngine {
     this.syncAudioListener();
 
     this.audio.update({
-      throttle: this.isFixedWingActive ? this.fixedWing.getThrottle() : this.controller.getThrottle(),
-      angularLoad: this.isFixedWingActive ? Math.min(1.2, this.fixedWing.getGForce() / 6) : this.controller.getAngularLoad(),
+      throttle:
+        this.phase === 'crashed'
+          ? 0
+          : this.isFixedWingActive
+            ? this.fixedWing.getThrottle()
+            : this.controller.getThrottle(),
+      angularLoad:
+        this.phase === 'crashed'
+          ? 0
+          : this.isFixedWingActive
+            ? Math.min(1.2, this.fixedWing.getGForce() / 6)
+            : this.controller.getAngularLoad(),
       speedKmh,
-      motorsArmed: this.controller.isMotorsArmed(),
+      motorsArmed: this.phase === 'crashed' ? false : this.controller.isMotorsArmed(),
       staticIntensity:
-        this.cameraMode === 'fpv' && !this.isFixedWingActive
-          ? this.controller.getStaticIntensity()
-          : 0,
-      propwashIntensity: this.isFixedWingActive ? 0 : this.controller.getPropwashIntensity(),
+        this.phase === 'crashed'
+          ? 0
+          : this.cameraMode === 'fpv' && !this.isFixedWingActive
+            ? this.controller.getStaticIntensity()
+            : 0,
+      propwashIntensity:
+        this.phase === 'crashed' || this.isFixedWingActive
+          ? 0
+          : this.controller.getPropwashIntensity(),
       droneProfile: this.settings.droneProfile,
       audioProfile: getAudioProfileForAircraft(this.aircraftId),
       aircraftId: this.aircraftId,
-      afterburner: this.isFixedWingActive ? this.fixedWing.getAfterburner() : 0,
-      active: true,
+      afterburner:
+        this.phase === 'crashed'
+          ? 0
+          : this.isFixedWingActive
+            ? this.fixedWing.getAfterburner()
+            : 0,
+      active: this.phase !== 'crashed',
       dt,
     });
 
@@ -3323,13 +3710,8 @@ export class FpvEngine {
     const replayState = {
       ...baseReplayState,
       currentTimeSec: Math.round(replayTimeSec * 100) / 100,
-      exportState: {
-        recording: this.replayExportActive,
-        quality: this.replayExportQuality,
-        format: this.replayExportFormat,
-        progress: this.replayExportActive ? clamp(this.replayExportProgress, 0, 1) : 0,
-        error: this.replayExportError,
-      },
+      enteredFromCrash: this.replayEnteredFromCrash,
+      exportState: this.buildReplayExportState(),
     };
     const tiltDeg = clamp(this.settings.cameraTiltDeg ?? 30, 0, 60);
     const absReplayTime = this.replay.getWindowStartSec() + replayTimeSec;
@@ -3437,13 +3819,8 @@ export class FpvEngine {
 
     const replayState = {
       ...baseReplayState,
-      exportState: {
-        recording: this.replayExportActive,
-        quality: this.replayExportQuality,
-        format: this.replayExportFormat,
-        progress: this.replayExportActive ? clamp(this.replayExportProgress, 0, 1) : 0,
-        error: this.replayExportError,
-      },
+      enteredFromCrash: this.replayEnteredFromCrash,
+      exportState: this.buildReplayExportState(),
     };
     const tiltDeg = clamp(this.settings.cameraTiltDeg ?? 30, 0, 60);
     const livePose = this.physics.getDronePose();
@@ -3503,6 +3880,9 @@ export class FpvEngine {
       telemetry.flightTimeSec = this.fixedWing.getFlightTimeSec();
       telemetry.headingDeg =
         Math.round(this.controller.computeEulerAnglesDeg(livePose.quaternion).headingDeg * 10) / 10;
+    }
+    if (this.phase === 'crashed' && this.crashFlightTimeSec > 0) {
+      telemetry.flightTimeSec = this.crashFlightTimeSec;
     }
     telemetry.statusBanner = this.statusBannerTimer > 0 ? this.statusBanner : undefined;
     telemetry.hudHidden = this.hudHidden;
