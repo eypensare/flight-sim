@@ -55,13 +55,13 @@ function TacticalSegmented<T extends string>({
             key={opt.id}
             type="button"
             onClick={() => onChange(opt.id)}
-            className={`relative flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg border text-xs font-medium transition-all duration-200 cursor-pointer truncate ${
+            className={`relative flex items-center justify-center gap-1.5 py-2 px-2 rounded-[2px] border text-xs font-medium transition-colors duration-150 cursor-pointer truncate ${
               active
-                ? 'bg-white/15 border-white/60 text-white'
-                : 'bg-white/[0.03] border-white/10 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200'
+                ? 'bg-[#1a222d] border-[#d97706]/85 text-white'
+                : 'bg-[#0e1218] border-[#242c36] text-zinc-400 hover:bg-[#151c25] hover:text-zinc-200'
             }`}
           >
-            {active && <span className="w-0.5 h-3 rounded-full bg-white shrink-0" />}
+            {active && <span className="w-0.5 h-3 bg-[#e5951a] shrink-0" />}
             <span className="truncate">{opt.label}</span>
           </button>
         );
@@ -219,36 +219,39 @@ export function MainMenu({
 
   return (
     <div className="absolute inset-0 z-20 overflow-hidden pointer-events-auto">
-      {/* Subtle cinematic vignette over live 3D background */}
+      {/* Light edge-only tactical vignettes so live 3D background breathes */}
       <div
         className={`pointer-events-none absolute inset-0 transition-opacity duration-300 ${
           screen === 'setup' && !showSettings
-            ? 'bg-gradient-to-t from-black/70 via-black/15 to-black/35'
-            : 'bg-gradient-to-t from-black/75 via-black/30 to-black/50'
+            ? 'bg-gradient-to-r from-[#07090d]/72 via-transparent to-transparent'
+            : 'bg-gradient-to-t from-[#07090d]/78 via-transparent to-[#07090d]/35'
         }`}
       />
+      {screen === 'setup' && !showSettings && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#07090d]/75 to-transparent" />
+      )}
 
       {(gamepadConnected || showFullscreenButton) && !showSettings && (
         <div
           className="absolute z-20 flex items-center gap-2"
           style={{
-            top: 'max(16px, calc(env(safe-area-inset-top, 0px) + 12px))',
-            right: 'max(16px, calc(env(safe-area-inset-right, 0px) + 12px))',
+            top: 'max(14px, calc(env(safe-area-inset-top, 0px) + 10px))',
+            right: 'max(14px, calc(env(safe-area-inset-right, 0px) + 10px))',
           }}
         >
           {showFullscreenButton && (
             <button
               type="button"
               onClick={fullscreen.toggle}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/75 hover:bg-zinc-900/90 active:bg-white/20 backdrop-blur-xl border border-white/20 font-mono text-[11px] font-semibold tracking-[0.12em] uppercase text-zinc-100 shadow-lg cursor-pointer touch-none"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[#0c0f14]/92 hover:bg-[#161c24] border border-[#28313c] hover:border-[#d97706]/70 font-mono text-[11px] font-semibold tracking-[0.12em] uppercase text-zinc-100 cursor-pointer touch-none transition-colors"
             >
-              <Maximize className="w-3.5 h-3.5" />
+              <Maximize className="w-3.5 h-3.5 text-[#e5951a]" />
               <span>TAM EKRAN</span>
             </button>
           )}
           {gamepadConnected && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/75 backdrop-blur-xl border border-white/10 font-mono text-[11px] text-zinc-200 shadow-lg">
-              <Gamepad2 className="w-3.5 h-3.5" />
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[#0c0f14]/92 border border-[#28313c] font-mono text-[11px] text-zinc-200">
+              <Gamepad2 className="w-3.5 h-3.5 text-[#e5951a]" />
               <span>GAMEPAD</span>
             </div>
           )}
@@ -257,36 +260,46 @@ export function MainMenu({
 
       {/* ==================== STAGE 1: TITLE SCREEN ==================== */}
       {screen === 'title' && !showSettings && (
-        <div className="relative h-full w-full flex flex-col items-center justify-center px-6">
-          <div className="flex flex-col items-center text-center space-y-10">
+        <div
+          className="relative h-full w-full flex flex-col items-center justify-center px-6"
+          style={{
+            paddingTop: 'env(safe-area-inset-top, 0px)',
+            paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+          }}
+        >
+          <div className="flex flex-col items-center text-center space-y-8 sm:space-y-10">
             <div className="space-y-3">
-              <div className="font-mono text-[11px] sm:text-xs font-medium uppercase tracking-[0.32em] text-zinc-400">
-                TACTICAL FLIGHT &amp; COMBAT SIMULATION
+              <div className="font-mono text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.3em] text-[#e5951a]">
+                TAC-SIM // FLIGHT &amp; COMBAT OPERATIONS
               </div>
-              <h1 className="text-3xl sm:text-5xl font-semibold uppercase tracking-[0.22em] text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.65)]">
+              <h1 className="text-3xl sm:text-5xl font-bold uppercase tracking-[0.18em] text-zinc-100 drop-shadow-[0_2px_16px_rgba(0,0,0,0.85)]">
                 Flight Simulator
               </h1>
-              <div className="font-mono text-xs sm:text-sm font-medium tracking-[0.26em] text-zinc-300">
-                with NyxLabs
+              <div className="flex items-center justify-center gap-3 pt-1">
+                <span className="h-px w-10 bg-[#334155]" />
+                <span className="font-mono text-[11px] sm:text-xs font-medium uppercase tracking-[0.24em] text-zinc-300">
+                  NyxLabs Tactical Systems
+                </span>
+                <span className="h-px w-10 bg-[#334155]" />
               </div>
             </div>
 
-            <div className="flex flex-col items-center gap-3 w-72">
+            <div className="flex flex-col items-center gap-2.5 w-72">
               <button
                 type="button"
                 onClick={() => setScreen('setup')}
-                className="w-full py-3.5 px-6 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 font-semibold text-sm tracking-[0.18em] uppercase flex items-center justify-center gap-2.5 shadow-2xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+                className="w-full py-3.5 px-6 rounded-[2px] bg-[#c97a10] hover:bg-[#dc8816] active:bg-[#b56d0d] border border-[#f59e0b]/80 text-[#090b0e] font-bold text-sm tracking-[0.18em] uppercase flex items-center justify-center gap-2.5 shadow-xl transition-colors duration-150 cursor-pointer"
               >
-                <Play className="w-4 h-4 fill-zinc-950" />
+                <Play className="w-4 h-4 fill-[#090b0e]" />
                 <span>OYNA</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowSettings(true)}
-                className="w-full py-3 px-6 rounded-xl bg-white/5 hover:bg-white/12 backdrop-blur-xl border border-white/10 text-white font-medium text-sm tracking-[0.16em] uppercase flex items-center justify-center gap-2.5 shadow-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+                className="w-full py-3 px-6 rounded-[2px] bg-[#0c0f14]/92 hover:bg-[#151b24] border border-[#28313c] hover:border-[#3f4d5e] text-zinc-200 hover:text-white font-semibold text-sm tracking-[0.16em] uppercase flex items-center justify-center gap-2.5 shadow-lg transition-colors duration-150 cursor-pointer"
               >
-                <Settings className="w-4 h-4 text-zinc-300" />
+                <Settings className="w-4 h-4 text-zinc-400" />
                 <span>AYARLAR</span>
               </button>
 
@@ -294,7 +307,7 @@ export function MainMenu({
                 href="https://github.com/eypensare/flight-sim"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full py-3 px-6 rounded-xl bg-white/5 hover:bg-white/12 backdrop-blur-xl border border-white/10 text-zinc-200 hover:text-white font-medium text-sm tracking-[0.16em] uppercase flex items-center justify-center gap-2.5 shadow-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99]"
+                className="w-full py-3 px-6 rounded-[2px] bg-[#0c0f14]/92 hover:bg-[#151b24] border border-[#28313c] hover:border-[#3f4d5e] text-zinc-300 hover:text-white font-semibold text-sm tracking-[0.16em] uppercase flex items-center justify-center gap-2.5 shadow-lg transition-colors duration-150"
               >
                 <ExternalLink className="w-4 h-4 text-zinc-400" />
                 <span>GITHUB</span>
@@ -304,27 +317,38 @@ export function MainMenu({
         </div>
       )}
 
-      {/* ==================== STAGE 2: NON-SCROLLING HANGAR / SETUP ==================== */}
+      {/* ==================== STAGE 2: HANGAR / MISSION SETUP ==================== */}
       {screen === 'setup' && !showSettings && (
-        <div className="relative h-screen w-screen overflow-hidden flex flex-col justify-between p-5 sm:p-6">
-          {/* UPPER ROW: Left Platform Hangar (Top-Left + Context Settings Bottom-Left) */}
+        <div
+          className="relative h-full w-full overflow-hidden flex flex-col justify-between"
+          style={{
+            paddingTop: 'max(14px, calc(env(safe-area-inset-top, 0px) + 10px))',
+            paddingRight: 'max(16px, calc(env(safe-area-inset-right, 0px) + 12px))',
+            paddingBottom: 'max(14px, calc(env(safe-area-inset-bottom, 0px) + 10px))',
+            paddingLeft: 'max(16px, calc(env(safe-area-inset-left, 0px) + 12px))',
+          }}
+        >
+          {/* UPPER ROW: Left Platform Hangar (Scrollable on short < 500px mobile viewports) */}
           <div className="flex items-start justify-between gap-4 min-h-0 flex-1">
-            <div className="w-full max-w-[410px] flex flex-col gap-3">
+            <div className="w-full max-w-[376px] max-h-full overflow-y-auto pr-0.5 flex flex-col gap-2.5">
               {/* TOP-LEFT: 4 Main Vehicle Categories + Jet Sub-selector */}
-              <section className="rounded-2xl bg-zinc-950/75 backdrop-blur-xl border border-white/10 p-4 shadow-2xl space-y-3">
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+              <section className="relative rounded-[3px] bg-[#0c0f14]/92 border border-[#262e38] p-3.5 sm:p-4 shadow-2xl space-y-3">
+                <div className="pointer-events-none absolute top-0 left-0 w-2 h-2 border-t border-l border-[#e5951a]/60" />
+                <div className="pointer-events-none absolute bottom-0 right-0 w-2 h-2 border-b border-r border-[#e5951a]/60" />
+
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#222933]">
                   <div>
-                    <div className="text-[10px] font-semibold uppercase tracking-[0.2em] text-zinc-400">
+                    <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#e5951a]">
                       HANGAR // GÖREV KURULUMU
                     </div>
-                    <h2 className="text-base font-semibold tracking-tight text-white">
+                    <h2 className="text-base font-semibold tracking-tight text-zinc-100">
                       {activeEntry.name}
                     </h2>
                   </div>
                   <button
                     type="button"
                     onClick={() => setScreen('title')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/10 text-zinc-300 hover:text-white text-[10px] font-semibold tracking-[0.14em] uppercase transition cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] bg-[#121720] hover:bg-[#1a222e] border border-[#28313c] text-zinc-300 hover:text-white text-[10px] font-semibold tracking-[0.14em] uppercase transition-colors cursor-pointer"
                   >
                     <ArrowLeft className="w-3 h-3" />
                     <span>GERİ</span>
@@ -332,7 +356,7 @@ export function MainMenu({
                 </div>
 
                 {/* 4 Main Categories */}
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-1.5">
                   {CATEGORY_OPTIONS.map((cat) => {
                     const active = cat.id === category;
                     return (
@@ -340,14 +364,17 @@ export function MainMenu({
                         key={cat.id}
                         type="button"
                         onClick={() => setCategory(cat.id)}
-                        className={`text-left rounded-xl border px-3 py-2 transition-all duration-200 cursor-pointer ${
+                        className={`relative text-left rounded-[2px] border px-3 py-2 transition-colors duration-150 cursor-pointer ${
                           active
-                            ? 'bg-white/15 border-white/60 text-white'
-                            : 'bg-white/[0.03] border-white/10 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200'
+                            ? 'bg-[#181f29] border-[#d97706]/85 text-white'
+                            : 'bg-[#0f131a] border-[#242c36] text-zinc-400 hover:bg-[#151b24] hover:text-zinc-200'
                         }`}
                       >
+                        {active && (
+                          <span className="absolute inset-y-0 left-0 w-0.5 bg-[#e5951a]" />
+                        )}
                         <div className="text-xs font-semibold tracking-wide">{cat.label}</div>
-                        <div className="font-mono text-[10px] opacity-75 truncate">{cat.sub}</div>
+                        <div className="font-mono text-[10px] text-zinc-400 truncate">{cat.sub}</div>
                       </button>
                     );
                   })}
@@ -355,7 +382,7 @@ export function MainMenu({
 
                 {/* Jet Sub-Selection */}
                 {category === 'jet' && (
-                  <div className="pt-2 border-t border-white/10 space-y-1.5">
+                  <div className="pt-2 border-t border-[#222933] space-y-1.5">
                     <SectionLabel>Jet Platformu</SectionLabel>
                     <TacticalSegmented
                       options={JET_VARIANTS.map((id) => ({
@@ -370,7 +397,7 @@ export function MainMenu({
               </section>
 
               {/* BOTTOM-LEFT: Context-Sensitive Platform Settings + Shared Difficulty & Atmosphere */}
-              <section className="rounded-2xl bg-zinc-950/75 backdrop-blur-xl border border-white/10 p-4 shadow-2xl space-y-3">
+              <section className="relative rounded-[3px] bg-[#0c0f14]/92 border border-[#262e38] p-3.5 sm:p-4 shadow-2xl space-y-3">
                 {/* Platform-Specific Controls */}
                 {category === 'fpv' && (
                   <>
@@ -410,23 +437,23 @@ export function MainMenu({
                 )}
 
                 {(category === 'siha' || category === 'jet') && (
-                  <div className="rounded-xl bg-white/[0.03] border border-white/10 px-3 py-2.5 space-y-1">
-                    <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-zinc-400">
+                  <div className="rounded-[2px] bg-[#0f131a] border border-[#242c36] px-3 py-2.5 space-y-1">
+                    <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-[#e5951a]">
                       Mühimmat &amp; Sistemler
                     </div>
-                    <div className="text-xs font-medium text-white">
+                    <div className="text-xs font-medium text-zinc-100">
                       {activeEntry.weaponSummary}
                     </div>
                     <div className="text-[11px] text-zinc-400">
                       {category === 'siha'
                         ? 'L: Cruise/Loiter · G: Alt Gimbal · T: EO/FLIR · F: Flare'
-                        : 'W/S: Gaz/AB · Q / 1-4: Silah · X: Flare · Sol Tık / Space: Ateş'}
+                        : 'W/S: Gaz/AB · Q / 1-4: Silah · T: FLIR · X: Flare · Space: Ateş'}
                     </div>
                   </div>
                 )}
 
                 {/* Shared Controls */}
-                <div className="pt-2.5 border-t border-white/10 grid grid-cols-1 gap-2.5">
+                <div className="pt-2.5 border-t border-[#222933] grid grid-cols-1 gap-2.5">
                   <div className="space-y-1">
                     <SectionLabel>Zorluk</SectionLabel>
                     <TacticalSegmented
@@ -456,12 +483,13 @@ export function MainMenu({
             </div>
           </div>
 
-          {/* BOTTOM EDGE: Horizontal Map Strip + Right Launch Block */}
-          <div className="flex items-end justify-between gap-4 pt-3">
-            {/* Horizontal Map Strip */}
-            <div className="flex items-center gap-1.5 rounded-2xl bg-zinc-950/75 backdrop-blur-xl border border-white/10 p-1.5 shadow-2xl overflow-x-auto max-w-[calc(100vw-285px)]">
-              {PRESET_MAPS.map((map) => {
+          {/* BOTTOM EDGE: Horizontal Sector Strip + Right Launch Block */}
+          <div className="flex flex-wrap sm:flex-nowrap items-end justify-between gap-3 pt-2.5">
+            {/* Horizontal Sector / Map Strip */}
+            <div className="flex items-center gap-1 rounded-[3px] bg-[#0c0f14]/92 border border-[#262e38] p-1 shadow-2xl overflow-x-auto max-w-full sm:max-w-[calc(100vw-275px)]">
+              {PRESET_MAPS.map((map, idx) => {
                 const isSelected = !customFile && selectedPresetId === map.id;
+                const sectorCode = String(idx + 1).padStart(2, '0');
                 return (
                   <button
                     key={map.id}
@@ -474,17 +502,22 @@ export function MainMenu({
                       onClearMapLoadError();
                       onPreviewMap?.({ kind: 'preset', id: map.id });
                     }}
-                    className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-left transition-all duration-200 cursor-pointer ${
+                    className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] border text-left transition-colors duration-150 cursor-pointer ${
                       isSelected
-                        ? 'bg-white/15 border-white/60 text-white'
-                        : 'bg-white/[0.03] border-white/10 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200'
+                        ? 'bg-[#1a222d] border-[#d97706]/85 text-white'
+                        : 'bg-[#0f131a] border-[#242c36] text-zinc-400 hover:bg-[#151c25] hover:text-zinc-200'
                     }`}
                   >
                     <span
-                      className="w-1.5 h-1.5 rounded-full shrink-0"
-                      style={{ backgroundColor: map.accentColor }}
-                    />
-                    <div className="text-[10.5px] font-semibold whitespace-nowrap">{map.name}</div>
+                      className={`font-mono text-[9px] font-bold tabular-nums shrink-0 ${
+                        isSelected ? 'text-[#f59e0b]' : 'text-zinc-500'
+                      }`}
+                    >
+                      {sectorCode}
+                    </span>
+                    <span className="text-[10.5px] font-medium whitespace-nowrap">
+                      {map.name}
+                    </span>
                   </button>
                 );
               })}
@@ -492,10 +525,10 @@ export function MainMenu({
               <button
                 type="button"
                 onClick={() => setShowCustomModal(true)}
-                className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[10.5px] font-semibold whitespace-nowrap transition-all duration-200 cursor-pointer ${
+                className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] border text-[10.5px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer ${
                   customFile
-                    ? 'bg-white/15 border-white/60 text-white'
-                    : 'bg-white/[0.05] border-white/15 text-zinc-300 hover:bg-white/12 hover:text-white'
+                    ? 'bg-[#1a222d] border-[#d97706]/85 text-white'
+                    : 'bg-[#121720] border-[#2d3643] text-zinc-300 hover:bg-[#1a222e] hover:text-white'
                 }`}
               >
                 <Upload className="w-3 h-3" />
@@ -504,16 +537,16 @@ export function MainMenu({
             </div>
 
             {/* Bottom-Right Summary & Launch Button */}
-            <div className="flex flex-col items-end gap-2 shrink-0">
-              <div className="font-mono text-[11px] tracking-wider text-zinc-200 uppercase drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]">
+            <div className="flex flex-col items-end gap-1.5 shrink-0 ml-auto">
+              <div className="font-mono text-[10.5px] tracking-wider text-zinc-200 uppercase tabular-nums drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
                 {activeEntry.shortName} · {selectedMapName} · {difficultyShortLabel}
               </div>
               <button
                 type="button"
                 onClick={handleLaunch}
-                className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 font-semibold text-sm tracking-[0.16em] uppercase shadow-2xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+                className="inline-flex items-center gap-2.5 px-6 sm:px-7 py-3 rounded-[2px] bg-[#c97a10] hover:bg-[#dc8816] active:bg-[#b56d0d] border border-[#f59e0b]/80 text-[#090b0e] font-bold text-xs sm:text-sm tracking-[0.16em] uppercase shadow-2xl transition-colors duration-150 cursor-pointer"
               >
-                <Play className="w-4 h-4 fill-zinc-950" />
+                <Play className="w-4 h-4 fill-[#090b0e]" />
                 <span>UÇUŞU BAŞLAT</span>
               </button>
             </div>
@@ -522,19 +555,21 @@ export function MainMenu({
           {/* Custom Map Upload Modal */}
           {showCustomModal && (
             <div
-              className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 backdrop-blur-md p-4"
+              className="absolute inset-0 z-40 flex items-center justify-center bg-black/60 p-4"
               onClick={() => setShowCustomModal(false)}
             >
               <div
-                className="w-full max-w-md rounded-2xl bg-zinc-950/90 border border-white/15 p-5 shadow-2xl space-y-4"
+                className="w-full max-w-md rounded-[3px] bg-[#0c0f14]/96 border border-[#28313c] p-5 shadow-2xl space-y-4"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                  <span className="text-sm font-semibold text-white">Özel Harita Yükle</span>
+                <div className="flex items-center justify-between border-b border-[#222933] pb-3">
+                  <span className="text-sm font-semibold text-zinc-100 uppercase tracking-wide">
+                    Özel Harita Yükle
+                  </span>
                   <button
                     type="button"
                     onClick={() => setShowCustomModal(false)}
-                    className="p-1 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+                    className="p-1 rounded-[2px] hover:bg-[#1a222e] text-zinc-400 hover:text-white cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -559,15 +594,15 @@ export function MainMenu({
                   }}
                   onDragLeave={() => setIsDragging(false)}
                   onClick={() => fileInputRef.current?.click()}
-                  className={`rounded-xl border border-dashed p-5 text-center transition cursor-pointer ${
+                  className={`rounded-[2px] border border-dashed p-5 text-center transition-colors cursor-pointer ${
                     isDragging
-                      ? 'border-white/70 bg-white/12'
-                      : 'border-white/20 bg-white/[0.03] hover:bg-white/[0.07]'
+                      ? 'border-[#e5951a] bg-[#d97706]/10'
+                      : 'border-[#334155] bg-[#0f131a] hover:border-[#4b5c72]'
                   }`}
                 >
                   {customFile ? (
                     <div className="flex items-center justify-center gap-2 text-xs text-white">
-                      <FileBox className="w-4 h-4" />
+                      <FileBox className="w-4 h-4 text-[#e5951a]" />
                       <span>{customFile.name}</span>
                     </div>
                   ) : (
@@ -582,7 +617,9 @@ export function MainMenu({
                   <div className="space-y-1">
                     <div className="flex justify-between text-zinc-400">
                       <span>Ölçek</span>
-                      <span className="font-mono text-white">{customScale.toFixed(1)}x</span>
+                      <span className="font-mono text-zinc-100 tabular-nums">
+                        {customScale.toFixed(1)}x
+                      </span>
                     </div>
                     <input
                       type="range"
@@ -591,13 +628,15 @@ export function MainMenu({
                       step={0.1}
                       value={customScale}
                       onChange={(e) => setCustomScale(parseFloat(e.target.value))}
-                      className="w-full accent-white h-1 bg-white/15 rounded-full cursor-pointer"
+                      className="w-full accent-[#e5951a] h-1 bg-[#222933] rounded-[1px] cursor-pointer"
                     />
                   </div>
                   <div className="space-y-1">
                     <div className="flex justify-between text-zinc-400">
                       <span>Spawn (+m)</span>
-                      <span className="font-mono text-white">+{customSpawnOffset} m</span>
+                      <span className="font-mono text-zinc-100 tabular-nums">
+                        +{customSpawnOffset} m
+                      </span>
                     </div>
                     <input
                       type="range"
@@ -606,13 +645,13 @@ export function MainMenu({
                       step={1}
                       value={customSpawnOffset}
                       onChange={(e) => setCustomSpawnOffset(parseInt(e.target.value, 10))}
-                      className="w-full accent-white h-1 bg-white/15 rounded-full cursor-pointer"
+                      className="w-full accent-[#e5951a] h-1 bg-[#222933] rounded-[1px] cursor-pointer"
                     />
                   </div>
                 </div>
 
                 {activeError && (
-                  <div className="rounded-lg bg-red-500/10 border border-red-400/30 px-3 py-2 text-xs text-red-200">
+                  <div className="rounded-[2px] bg-red-500/10 border border-red-400/35 px-3 py-2 text-xs text-red-200">
                     {activeError}
                   </div>
                 )}
@@ -622,7 +661,7 @@ export function MainMenu({
                     <button
                       type="button"
                       onClick={() => setCustomFile(null)}
-                      className="px-3 py-2 rounded-lg bg-white/5 hover:bg-white/12 border border-white/10 text-xs text-zinc-300 cursor-pointer"
+                      className="px-3 py-2 rounded-[2px] bg-[#121720] hover:bg-[#1a222e] border border-[#28313c] text-xs text-zinc-300 cursor-pointer"
                     >
                       Kaldır
                     </button>
@@ -630,7 +669,7 @@ export function MainMenu({
                   <button
                     type="button"
                     onClick={() => setShowCustomModal(false)}
-                    className="px-4 py-2 rounded-lg bg-white text-zinc-950 font-semibold text-xs cursor-pointer"
+                    className="px-4 py-2 rounded-[2px] bg-[#c97a10] hover:bg-[#dc8816] text-[#090b0e] font-bold text-xs uppercase tracking-wider cursor-pointer"
                   >
                     Tamam
                   </button>
@@ -643,7 +682,7 @@ export function MainMenu({
 
       {/* ==================== SETTINGS MODAL ==================== */}
       {showSettings && (
-        <div className="absolute inset-0 flex items-center justify-center p-4 bg-black/55 backdrop-blur-md">
+        <div className="absolute inset-0 flex items-center justify-center p-3 sm:p-4 bg-black/55">
           <SettingsPanel
             settings={settings}
             onChange={onUpdateSettings}
