@@ -212,7 +212,7 @@ const FLARE_PARTICLE_VERT = /* glsl */ `
   void main() {
     vAlpha = aAlpha;
     vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-    gl_PointSize = aSize * (280.0 / max(1.0, -mvPos.z));
+    gl_PointSize = clamp(aSize * (280.0 / max(2.0, -mvPos.z)), 1.0, 84.0);
     gl_Position = projectionMatrix * mvPos;
   }
 `;
@@ -934,7 +934,9 @@ export class BallisticsManager {
     let targetId: number | null = null;
 
     if (spec.kind === 'bomb') {
-      mesh = new THREE.Mesh(this.bombBodyGeo, this.bombMat);
+      mesh = spec.id === 'gbu31'
+        ? new THREE.Mesh(this.jdamBodyGeo, this.jdamMat)
+        : new THREE.Mesh(this.bombBodyGeo, this.bombMat);
     } else {
       const grp = new THREE.Group();
       const body = new THREE.Mesh(this.missileBodyGeo, this.missileMat);
