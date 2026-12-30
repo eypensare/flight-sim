@@ -8,6 +8,7 @@ import type {
   WeaponType,
 } from './types';
 import type { ReplayProjectileEvent } from './BallisticsManager';
+import type { WeaponSoundType } from './AudioEngine';
 
 export interface ReplaySampleInput {
   position: THREE.Vector3;
@@ -51,6 +52,7 @@ export interface ReplayExplosionEvent {
   y: number;
   z: number;
   scale: number;
+  soundType?: WeaponSoundType;
 }
 
 export interface ReplayBombDropEvent {
@@ -254,7 +256,13 @@ export class ReplayManager {
     return Math.max(0, this.recordedTimeSec - this.getDurationSec());
   }
 
-  public recordExplosion(x: number, y: number, z: number, scale = 1.0): void {
+  public recordExplosion(
+    x: number,
+    y: number,
+    z: number,
+    scale = 1.0,
+    soundType?: WeaponSoundType
+  ): void {
     if (this.active) return;
     this.explosionEvents.push({
       time: this.recordedTimeSec,
@@ -262,6 +270,7 @@ export class ReplayManager {
       y,
       z,
       scale,
+      soundType,
     });
     this.pruneOldEvents();
   }
