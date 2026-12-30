@@ -230,6 +230,16 @@ export class FpvEngine {
   private shaderTime = 0;
   private gLocStrain = 0;
   private heatHazeLevel = 0;
+  private casStrength = 0;
+  private motionBlurLevel = 0;
+  private motionBlurEnabled = true;
+
+  // Dynamic Resolution Scaling (DRS) hysteresis state
+  private drsScale = 1.0;
+  private emaFrameMs = 16.67;
+  private drsCooldownSec = 0;
+  private drsHighLoadSec = 0;
+  private drsLowLoadSec = 0;
 
   // Dynamic camera feel state
   private cameraShake = 0;
@@ -424,6 +434,7 @@ export class FpvEngine {
     this.droneModel.setEffectsScene(this.scene);
     this.droneModel.root.visible = false;
     this.scene.add(this.droneModel.root);
+    this.applySceneAnisotropy(this.droneModel.root);
 
     await Promise.all([
       this.audio.prebakeWeaponSounds(),
@@ -733,6 +744,7 @@ export class FpvEngine {
       this.statusBannerTimer = 0;
 
       nextMap.setVisualSettings(visual);
+      this.applySceneAnisotropy(this.scene);
 
       this.physics.loadMapColliders(nextMap.boxColliders, nextMap.trimeshColliders);
       this.physics.resetDrone(this.activeSpawnPoint, 0);
@@ -806,6 +818,7 @@ export class FpvEngine {
     this.lastFireFeedbackTime = 0;
     this.gLocStrain = 0;
     this.heatHazeLevel = 0;
+    this.motionBlurLevel = 0;
     this.kamikazeHitPending = false;
     this.kamikazeHitDelayTimer = 0;
     this.kamikazeRespawnCamTimer = 0;
@@ -900,20 +913,78 @@ export class FpvEngine {
     this.emitTelemetryNow();
   }
 
+  private yieldAnimationFrame(): Promise<void> {
+    if (typeof window === 'undefined') return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 34);
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          window.clearTimeout(timer);
+          finish();
+        });
+      }
+    });
+  }
+
+  private delayMs(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (typeof window !== 'undefined') {
+        window.setTimeout(resolve, ms);
+      } else {
+        setTimeout(resolve, ms);
+      }
+    });
+  }
+
+  private applySceneAnisotropy(root: THREE.Object3D = this.scene): void {
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    if (maxAniso <= 1) return;
+    const texKeys = [
+      'map',
+      'normalMap',
+      'roughnessMap',
+      'metalnessMap',
+      'bumpMap',
+      'aoMap',
+      'emissiveMap',
+    ] as const;
+
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of materials) {
+        if (!mat) continue;
+        const matRecord = mat as unknown as Record<string, unknown>;
+        for (const key of texKeys) {
+          const tex = matRecord[key];
+          if (tex instanceof THREE.Texture && tex.anisotropy < maxAniso) {
+            tex.anisotropy = maxAniso;
+            tex.needsUpdate = true;
+          }
+        }
+      }
+    });
+  }
+
   public async startGame(
     mode: GameMode,
     mapSource?: MapSource,
     difficultyOrFlightMode?: DifficultyMode | FlightMode,
     initialFlightMode?: FlightMode,
-    requestedAircraftId?: AircraftId
+    requestedAircraftId?: AircraftId,
+    onLaunchProgress?: (stage: string, progress: number) => void
   ): Promise<void> {
     if (!this.initialized || this.disposed) return;
 
-    this.audio.unlock();
     this.teardownActiveSession();
-    await this.audio.prebakeWeaponSounds();
+    await this.audio.prewarmForFlight(onLaunchProgress);
     if (this.disposed) return;
-    this.audio.warmUp();
 
     if (difficultyOrFlightMode === 'easy' || difficultyOrFlightMode === 'realistic') {
       this.difficulty = difficultyOrFlightMode;
@@ -924,12 +995,19 @@ export class FpvEngine {
         ? difficultyOrFlightMode
         : initialFlightMode;
 
+    onLaunchProgress?.("GPU shader'ları derleniyor…", 72);
+    if (onLaunchProgress) {
+      await this.yieldAnimationFrame();
+      if (this.disposed) return;
+    }
+
     if (mapSource && !isSameMapSource(this.currentMapSource, mapSource)) {
       await this.loadMap(mapSource);
       if (this.disposed) return;
     }
 
     if (!this.currentMap) return;
+    onLaunchProgress?.("GPU shader'ları derleniyor…", 80);
 
     const resolvedAircraftId: AircraftId =
       requestedAircraftId ??
@@ -954,7 +1032,9 @@ export class FpvEngine {
       await this.droneModel.loadAircraft(resolvedAircraftId);
       if (this.disposed) return;
       this.droneModel.clearTrails();
+      this.applySceneAnisotropy(this.droneModel.root);
     }
+    onLaunchProgress?.("GPU shader'ları derleniyor…", 86);
 
     this.applyModePhysics(mode);
     this.syncMobileCombatAssist();
@@ -1060,6 +1140,41 @@ export class FpvEngine {
 
     this.headlight.visible = this.headlightOn;
 
+    const initialPose = this.getActiveRenderPose();
+    this.updateActiveCamera(
+      0.016,
+      initialPose.position,
+      initialPose.quaternion,
+      initialPose.speedKmh
+    );
+
+    this.applySceneAnisotropy(this.scene);
+    if (onLaunchProgress) {
+      await this.yieldAnimationFrame();
+      if (this.disposed) return;
+    }
+
+    this.renderer.compile(this.scene, this.camera);
+    onLaunchProgress?.("GPU shader'ları derleniyor…", 94);
+    if (onLaunchProgress) {
+      await this.yieldAnimationFrame();
+      if (this.disposed) return;
+    }
+
+    onLaunchProgress?.('Uçuşa hazır', 100);
+    if (onLaunchProgress) {
+      await this.delayMs(100);
+      if (this.disposed) return;
+    }
+
+    this.drsScale = 1.0;
+    this.emaFrameMs = 16.67;
+    this.drsCooldownSec = 1.2;
+    this.drsHighLoadSec = 0;
+    this.drsLowLoadSec = 0;
+    this.applyDrsPixelRatio();
+    this.lastFrameTime = performance.now();
+
     this.setPhase('playing');
     this.input.setPlaying(true);
     this.input.requestPointerLock();
@@ -1113,6 +1228,7 @@ export class FpvEngine {
     this.lastFireFeedbackTime = 0;
     this.gLocStrain = 0;
     this.heatHazeLevel = 0;
+    this.motionBlurLevel = 0;
     this.updateLensPassForCamera();
     this.updateCockpitMeshVisibility();
 
@@ -1162,6 +1278,7 @@ export class FpvEngine {
     if (this.cameraMode === 'gimbal' && (this.mode === 'siha' || this.aircraftId === 'mq9_reaper')) {
       this.laserEnabled = true;
       this.combatFeedback.lockSeq += 1;
+      this.audio.playTargetLock();
       triggerHaptic(15);
       this.statusBanner = 'LAZER HEDEF KİLİDİ AKTİF';
       this.statusBannerTimer = 1.5;
@@ -1173,6 +1290,7 @@ export class FpvEngine {
     const res = this.ballistics.cycleOrAcquireTargetLock(pose.position, pose.quaternion);
     if (res.locked) {
       this.combatFeedback.lockSeq += 1;
+      this.audio.playTargetLock();
       triggerHaptic(15);
       this.statusBanner = res.switchedWeaponLabel
         ? `KİLİT: ${res.distanceM ?? 0}M · ${res.switchedWeaponLabel.toUpperCase()}`
@@ -1822,6 +1940,7 @@ export class FpvEngine {
     this.camera.updateProjectionMatrix();
     this.composer?.setPixelRatio(1);
     this.composer?.setSize(exportW, exportH);
+    this.lensPass?.uniforms.uTexelSize.value.set(1 / Math.max(1, exportW), 1 / Math.max(1, exportH));
     const needsComposite = this.clipNeedsHudOverlay(
       startOffsetSec,
       startOffsetSec + clipDuration
@@ -2145,6 +2264,7 @@ export class FpvEngine {
     this.camera.updateProjectionMatrix();
     this.composer?.setPixelRatio(1);
     this.composer?.setSize(exportW, exportH);
+    this.lensPass?.uniforms.uTexelSize.value.set(1 / Math.max(1, exportW), 1 / Math.max(1, exportH));
     this.bloomPass?.resolution.set(
       Math.max(1, Math.floor(exportW * 0.5)),
       Math.max(1, Math.floor(exportH * 0.5))
@@ -2366,6 +2486,7 @@ export class FpvEngine {
     }
     await this.droneModel.loadCustomFile(file);
     this.droneModel.setCustomYawDeg(this.settings.customDroneYawDeg ?? 0);
+    this.applySceneAnisotropy(this.droneModel.root);
     this.statusBanner = 'ÖZEL DRONE YÜKLENDİ';
     this.statusBannerTimer = 2.0;
     this.emitTelemetryNow();
@@ -2375,6 +2496,7 @@ export class FpvEngine {
   public async resetDroneModel(): Promise<void> {
     if (!this.droneModel) return;
     await this.droneModel.resetToDefaultModel();
+    this.applySceneAnisotropy(this.droneModel.root);
     this.statusBanner = 'VARSAYILAN DRONE';
     this.statusBannerTimer = 2.0;
     this.emitTelemetryNow();
@@ -2510,12 +2632,101 @@ export class FpvEngine {
     }
   }
 
+  public setMotionBlurEnabled(enabled: boolean): void {
+    this.motionBlurEnabled = Boolean(enabled);
+    if (!this.motionBlurEnabled) {
+      this.motionBlurLevel = 0;
+    }
+    this.updateLensPassForCamera();
+  }
+
+  private getBaseDpr(): number {
+    return this.settings.quality === 'high'
+      ? Math.min(window.devicePixelRatio || 1, 2)
+      : 1;
+  }
+
+  private getEffectiveDpr(): number {
+    return Math.max(0.65, this.getBaseDpr() * this.drsScale);
+  }
+
+  private applyDrsPixelRatio(): void {
+    if (this.disposed || this.replayExportActive || this.replayOfflineExporting) return;
+    const width = Math.max(this.container.clientWidth, window.innerWidth, 1);
+    const height = Math.max(this.container.clientHeight, window.innerHeight, 1);
+    const effectiveDpr = this.getEffectiveDpr();
+    this.renderer.setPixelRatio(effectiveDpr);
+    this.composer?.setPixelRatio(effectiveDpr);
+    this.lensPass?.uniforms.uTexelSize.value.set(
+      1 / Math.max(1, width * effectiveDpr),
+      1 / Math.max(1, height * effectiveDpr)
+    );
+  }
+
+  private stepDynamicResolution(rawDtSec: number): void {
+    if (
+      this.phase !== 'playing' ||
+      this.replay.isActive() ||
+      this.replayExportActive ||
+      this.replayOfflineExporting
+    ) {
+      return;
+    }
+    if (rawDtSec <= 0.0005 || rawDtSec > 0.25) {
+      return;
+    }
+
+    const frameMs = rawDtSec * 1000;
+    this.emaFrameMs += (frameMs - this.emaFrameMs) * 0.08;
+
+    if (this.drsCooldownSec > 0) {
+      this.drsCooldownSec = Math.max(0, this.drsCooldownSec - rawDtSec);
+    }
+
+    if (this.emaFrameMs > 22.5) {
+      this.drsHighLoadSec += rawDtSec;
+      this.drsLowLoadSec = 0;
+    } else if (this.emaFrameMs < 15.2) {
+      this.drsLowLoadSec += rawDtSec;
+      this.drsHighLoadSec = 0;
+    } else {
+      this.drsHighLoadSec = Math.max(0, this.drsHighLoadSec - rawDtSec * 2);
+      this.drsLowLoadSec = Math.max(0, this.drsLowLoadSec - rawDtSec * 2);
+    }
+
+    if (this.drsCooldownSec > 0) return;
+
+    if (this.drsHighLoadSec >= 0.45 && this.drsScale > 0.65 + 1e-4) {
+      const nextScale = Math.max(0.65, Math.round((this.drsScale - 0.10) * 100) / 100);
+      this.drsHighLoadSec = 0;
+      this.drsCooldownSec = 1.2;
+      if (Math.abs(nextScale - this.drsScale) > 1e-4) {
+        this.drsScale = nextScale;
+        this.applyDrsPixelRatio();
+      }
+    } else if (this.drsLowLoadSec >= 0.75 && this.drsScale < 1.0 - 1e-4) {
+      const nextScale = Math.min(1.0, Math.round((this.drsScale + 0.05) * 100) / 100);
+      this.drsLowLoadSec = 0;
+      this.drsCooldownSec = 2.0;
+      if (Math.abs(nextScale - this.drsScale) > 1e-4) {
+        this.drsScale = nextScale;
+        this.applyDrsPixelRatio();
+      }
+    }
+  }
+
   private syncPostShaderUniforms(): void {
     if (!this.lensPass) return;
     this.lensPass.uniforms.uTime.value = this.shaderTime;
     this.lensPass.uniforms.uGLoad.value = this.gLocStrain;
     this.lensPass.uniforms.uHeatHaze.value = this.heatHazeLevel;
     this.lensPass.uniforms.uHighQuality.value = this.settings.quality === 'high' ? 1.0 : 0.0;
+    if (this.lensPass.uniforms.uCasStrength) {
+      this.lensPass.uniforms.uCasStrength.value = this.casStrength;
+    }
+    if (this.lensPass.uniforms.uMotionBlur) {
+      this.lensPass.uniforms.uMotionBlur.value = this.motionBlurLevel;
+    }
   }
 
   private stepTacticalShaderState(dt: number): void {
@@ -2547,6 +2758,47 @@ export class FpvEngine {
       if (Math.abs(this.gLocStrain) < 0.002) this.gLocStrain = 0;
       if (this.heatHazeLevel < 0.002) this.heatHazeLevel = 0;
     }
+
+    const flirActive =
+      this.flirEnabled &&
+      (this.cameraMode === 'gimbal' || this.mode === 'siha' || this.isFixedWingActive);
+
+    // Contrast-Adaptive Sharpening (CAS): 0 in FLIR; 0.36 high / 0.24 performance, +0.14 boost under DRS
+    if (flirActive) {
+      this.casStrength = 0;
+    } else {
+      const baseCas = this.settings.quality === 'high' ? 0.36 : 0.24;
+      const drsBoost =
+        !this.replayExportActive && !this.replayOfflineExporting && this.drsScale < 0.95
+          ? clamp((0.95 - this.drsScale) / (0.95 - 0.65), 0, 1) * 0.14
+          : 0;
+      this.casStrength = clamp(baseCas + drsBoost, 0, 1);
+    }
+
+    // Subtle radial speed-dependent motion blur (disabled in FLIR/menu/paused or when !motionBlurEnabled)
+    const flightMotionActive =
+      (this.phase === 'playing' || (this.replay.isActive() && !this.replay.isPaused())) &&
+      this.phase !== 'menu' &&
+      this.phase !== 'paused' &&
+      !flirActive &&
+      this.motionBlurEnabled &&
+      this.cameraMode !== 'gimbal' &&
+      this.cameraMode !== 'los';
+
+    if (!this.motionBlurEnabled || flirActive || this.phase === 'menu' || this.phase === 'paused') {
+      this.motionBlurLevel = 0;
+    } else if (flightMotionActive) {
+      const speedKmh = this.getActiveRenderPose().speedKmh;
+      const targetBlur = this.isFixedWingActive
+        ? clamp((speedKmh - 320) / 560, 0, 1) * 0.36
+        : clamp((speedKmh - 95) / 145, 0, 1) * 0.28;
+      this.motionBlurLevel += (targetBlur - this.motionBlurLevel) * (1 - Math.exp(-7.5 * dt));
+      if (this.motionBlurLevel < 0.002) this.motionBlurLevel = 0;
+    } else {
+      this.motionBlurLevel *= Math.exp(-8.0 * dt);
+      if (this.motionBlurLevel < 0.002) this.motionBlurLevel = 0;
+    }
+
     this.updateLensPassForCamera();
   }
 
@@ -2556,7 +2808,11 @@ export class FpvEngine {
     const flirActive =
       this.flirEnabled &&
       (this.cameraMode === 'gimbal' || this.mode === 'siha' || this.isFixedWingActive);
-    const fxActive = Math.abs(this.gLocStrain) > 0.012 || this.heatHazeLevel > 0.012;
+    const fxActive =
+      Math.abs(this.gLocStrain) > 0.012 ||
+      this.heatHazeLevel > 0.012 ||
+      this.casStrength > 0.012 ||
+      this.motionBlurLevel > 0.012;
     this.lensPass.uniforms.uFlir.value = flirActive ? 1.0 : 0.0;
     this.syncPostShaderUniforms();
 
@@ -2579,9 +2835,13 @@ export class FpvEngine {
 
   private applyVisualSettings(): void {
     const isHigh = this.settings.quality === 'high';
-    const dpr = isHigh ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.drsScale = 1.0;
+    this.emaFrameMs = 16.67;
+    this.drsCooldownSec = 0;
+    this.drsHighLoadSec = 0;
+    this.drsLowLoadSec = 0;
+    const effectiveDpr = this.getEffectiveDpr();
 
-    this.renderer.setPixelRatio(dpr);
     this.renderer.shadowMap.enabled = this.settings.shadowsEnabled;
     this.renderer.toneMappingExposure = clamp(this.settings.exposure ?? 1.15, 0.5, 2.2);
 
@@ -2601,13 +2861,17 @@ export class FpvEngine {
 
     this.updateLensPassForCamera();
 
-    if (!this.replayExportActive) {
-      const width = Math.max(this.container.clientWidth, 1);
-      const height = Math.max(this.container.clientHeight, 1);
+    if (!this.replayExportActive && !this.replayOfflineExporting) {
+      const width = Math.max(this.container.clientWidth, window.innerWidth, 1);
+      const height = Math.max(this.container.clientHeight, window.innerHeight, 1);
+      this.renderer.setPixelRatio(effectiveDpr);
       this.renderer.setSize(width, height);
-      this.composer?.setPixelRatio(dpr);
+      this.composer?.setPixelRatio(effectiveDpr);
       this.composer?.setSize(width, height);
-      this.lensPass?.uniforms.uTexelSize.value.set(1 / Math.max(1, width), 1 / Math.max(1, height));
+      this.lensPass?.uniforms.uTexelSize.value.set(
+        1 / Math.max(1, width * effectiveDpr),
+        1 / Math.max(1, height * effectiveDpr)
+      );
     }
 
     this.currentMap?.setVisualSettings(this.getMapVisualSettings());
@@ -2620,18 +2884,24 @@ export class FpvEngine {
   }
 
   private handleResize(): void {
-    if (this.disposed || this.replayExportActive) return;
+    if (this.disposed || this.replayExportActive || this.replayOfflineExporting) return;
     this.syncMobileCombatAssist();
     const width = Math.max(this.container.clientWidth, window.innerWidth, 1);
     const height = Math.max(this.container.clientHeight, window.innerHeight, 1);
+    const effectiveDpr = this.getEffectiveDpr();
 
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
 
+    this.renderer.setPixelRatio(effectiveDpr);
     this.renderer.setSize(width, height);
+    this.composer?.setPixelRatio(effectiveDpr);
     this.composer?.setSize(width, height);
     this.bloomPass?.resolution.set(width, height);
-    this.lensPass?.uniforms.uTexelSize.value.set(1 / Math.max(1, width), 1 / Math.max(1, height));
+    this.lensPass?.uniforms.uTexelSize.value.set(
+      1 / Math.max(1, width * effectiveDpr),
+      1 / Math.max(1, height * effectiveDpr)
+    );
   }
 
   private startLoop(): void {
@@ -2642,6 +2912,8 @@ export class FpvEngine {
       const rawDt = (now - this.lastFrameTime) / 1000;
       this.lastFrameTime = now;
       if (this.replayOfflineExporting) return;
+
+      this.stepDynamicResolution(rawDt);
 
       const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
 
@@ -3182,6 +3454,7 @@ export class FpvEngine {
       );
       if (this.ballistics.consumeJustLocked()) {
         this.combatFeedback.lockSeq += 1;
+        this.audio.playTargetLock();
         triggerHaptic(15);
         this.emitTelemetryNow();
       }
@@ -3879,7 +4152,11 @@ export class FpvEngine {
     const flirActive =
       this.flirEnabled &&
       (this.cameraMode === 'gimbal' || this.mode === 'siha' || this.isFixedWingActive);
-    const shaderFxActive = Math.abs(this.gLocStrain) > 0.012 || this.heatHazeLevel > 0.012;
+    const shaderFxActive =
+      Math.abs(this.gLocStrain) > 0.012 ||
+      this.heatHazeLevel > 0.012 ||
+      this.casStrength > 0.012 ||
+      this.motionBlurLevel > 0.012;
     const useComposer =
       this.composer !== null &&
       ((!this.replayExportActive && this.settings.bloomEnabled) ||
