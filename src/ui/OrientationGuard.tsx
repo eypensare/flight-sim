@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { RotateCw, Smartphone } from 'lucide-react';
+import { RotateCw, X } from 'lucide-react';
 
 export function detectTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -9,7 +9,18 @@ export function detectTouchDevice(): boolean {
   const hasTouchEvent = 'ontouchstart' in window;
   const hasTouchPoints =
     typeof navigator !== 'undefined' && (navigator.maxTouchPoints ?? 0) > 0;
-  return Boolean(coarse || hasTouchEvent || hasTouchPoints);
+  const compactViewport = window.innerWidth < 900 && window.innerHeight < 500;
+  return Boolean(coarse || hasTouchEvent || hasTouchPoints || compactViewport);
+}
+
+export function triggerHaptic(pattern: number | number[] = 15): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    // Ignore vibration API errors on unsupported browsers
+  }
 }
 
 export function useIsTouchDevice(): boolean {
@@ -61,6 +72,7 @@ function detectPortrait(): boolean {
 export function OrientationGuard(): React.ReactElement | null {
   const isTouch = useIsTouchDevice();
   const [isPortrait, setIsPortrait] = useState<boolean>(() => detectPortrait());
+  const [dismissed, setDismissed] = useState<boolean>(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -80,27 +92,35 @@ export function OrientationGuard(): React.ReactElement | null {
     };
   }, []);
 
-  if (!isTouch || !isPortrait) return null;
+  if (!isTouch || !isPortrait || dismissed) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex flex-col items-center justify-center p-6 bg-[#05070d]/95 backdrop-blur-xl text-center select-none pointer-events-auto"
-      role="alert"
-      aria-live="assertive"
+      className="fixed inset-x-0 z-50 flex justify-center pointer-events-none px-3 select-none"
+      style={{
+        top: 'max(10px, calc(env(safe-area-inset-top, 0px) + 8px))',
+      }}
+      role="status"
+      aria-live="polite"
     >
-      <div className="flex flex-col items-center gap-5 max-w-xs rounded-2xl bg-zinc-950/80 border border-white/15 px-7 py-8 shadow-2xl">
-        <div className="relative flex items-center justify-center w-20 h-20 rounded-2xl bg-white/[0.04] border border-white/10">
-          <Smartphone className="w-10 h-10 text-zinc-200 rotate-90 transition-transform duration-700" />
-          <RotateCw className="absolute -top-2 -right-2 w-6 h-6 text-sky-400 animate-spin" style={{ animationDuration: '4s' }} />
+      <div className="pointer-events-auto flex items-center gap-2.5 max-w-sm rounded-[3px] bg-[#0d1117]/94 border border-[#d97706]/60 px-3 py-2 shadow-xl">
+        <RotateCw className="w-4 h-4 text-[#f59e0b] shrink-0" />
+        <div className="min-w-0">
+          <div className="text-[11px] font-medium tracking-wide text-zinc-100 leading-tight">
+            Yatay mod önerilir · Rotate device
+          </div>
+          <div className="font-mono text-[10px] text-zinc-400 leading-tight mt-0.5">
+            Tam HUD görünümü için ekranı çevirebilirsiniz.
+          </div>
         </div>
-        <div className="space-y-2">
-          <h2 className="text-lg font-semibold tracking-wide text-white">
-            Lütfen ekranı yatay çevirin
-          </h2>
-          <p className="text-xs leading-relaxed text-zinc-400">
-            Uçuş kontrolleri ve HUD arayüzü yatay (landscape) ekran düzeni için optimize edilmiştir.
-          </p>
-        </div>
+        <button
+          type="button"
+          aria-label="Kapat"
+          onClick={() => setDismissed(true)}
+          className="ml-1 inline-flex items-center justify-center w-6 h-6 rounded-[2px] border border-[#2a3340] bg-[#161c24] hover:bg-[#1f2833] text-zinc-300 hover:text-white transition-colors shrink-0 cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
       </div>
     </div>
   );
