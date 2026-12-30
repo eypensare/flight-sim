@@ -5,6 +5,7 @@ const JET_WEAPON_SHORT: Record<WeaponType, string> = {
   gun_30mm: '30MM',
   gbu12: 'GBU-12',
   mk82: 'MK-82',
+  gbu31: 'GBU-31',
   maverick: 'AGM-65',
   hellfire: 'AGM-114',
 };
@@ -225,6 +226,8 @@ function renderJetHud(
   const sideslipDeg = ac?.fpm?.sideslipDeg ?? 0;
 
   const isGun = ac?.activeWeapon === 'gun_20mm' || ac?.activeWeapon === 'gun_30mm';
+  const isMissile = ac?.activeWeapon === 'maverick' || ac?.activeWeapon === 'hellfire';
+  const lockState = ac?.missileLockState ?? 'NONE';
   const ccipVisible = Boolean(ac?.ccipScreen?.visible);
   const ccipInRange = Boolean(ac?.ccipScreen?.inRange);
 
@@ -779,19 +782,31 @@ function renderJetHud(
     weaponReadout = slot ? `${tag} ${slot.ammo}` : tag;
   }
 
+  const flareSuffix = ac?.flareAmmo !== undefined ? ` · FLR ${ac.flareAmmo}` : '';
   let statusText = 'ARM';
   let statusColor = hudGreen;
   let statusAlpha = 0.92;
   if (ac?.stallWarning) {
     statusText = 'STALL';
     statusColor = hudRed;
-  } else if (ccipVisible && ccipInRange) {
-    statusText = 'IN RNG';
-    statusColor = hudAmber;
   } else if (!telemetry.motorsArmed) {
     statusText = 'SAFE';
     statusColor = hudGreen;
     statusAlpha = 0.7;
+  } else if (isMissile) {
+    if (lockState === 'LOCKED') {
+      statusText = 'LOCK RDY';
+      statusColor = hudAmber;
+    } else if (lockState === 'ACQ') {
+      statusText = 'ACQ...';
+      statusColor = hudAmber;
+    } else {
+      statusText = 'SEEK';
+      statusColor = hudGreen;
+    }
+  } else if (ccipVisible && ccipInRange) {
+    statusText = 'IN RNG';
+    statusColor = hudAmber;
   }
 
   const hasTargets = (siha?.targetsRemaining ?? 0) > 0 || Boolean(ac?.lockedTargetScreen?.visible);
@@ -806,7 +821,7 @@ function renderJetHud(
 
   ctx.globalAlpha = statusAlpha;
   ctx.fillStyle = statusColor;
-  ctx.fillText(statusText, cx + 192 * u, hudCy + 12 * u);
+  ctx.fillText(`${statusText}${flareSuffix}`, cx + 192 * u, hudCy + 12 * u);
 
   ctx.globalAlpha = 1;
   ctx.fillStyle = hudGreen;
@@ -821,8 +836,8 @@ function renderJetHud(
     ctx.fillText('STALL', cx, hudCy + 108 * u);
   }
 
-  // Projected CCIP Reticle & Bomb Fall Line (from FPM to CCIP in cockpit)
-  if (ac?.ccipScreen?.visible) {
+  // Projected CCIP Reticle & Bomb Fall Line (hidden for guided missiles)
+  if (ac?.ccipScreen?.visible && !isMissile) {
     const ccx = (ac.ccipScreen.x / 100) * width;
     const ccy = (ac.ccipScreen.y / 100) * height;
     const ccipColor = ac.ccipScreen.inRange ? hudAmber : hudGreen;
@@ -876,38 +891,66 @@ function renderJetHud(
     ctx.fill();
   }
 
-  // Frameless Target Lock Diamond + bottom-right distance label
+  // Missile Target Lock Box (LOCK · RDY) OR Standard Target Diamond
   if (ac?.lockedTargetScreen?.visible) {
     const lxPct = ac.lockedTargetScreen.x;
     const lyPct = ac.lockedTargetScreen.y;
     const lx = (lxPct / 100) * width;
     const ly = (lyPct / 100) * height;
-    const lockColor = ccipInRange ? hudAmber : hudGreen;
 
-    ctx.globalAlpha = 0.95;
-    ctx.strokeStyle = lockColor;
-    ctx.lineWidth = 1.35 * u;
-    ctx.beginPath();
-    ctx.moveTo(lx, ly - 11 * u);
-    ctx.lineTo(lx + 11 * u, ly);
-    ctx.lineTo(lx, ly + 11 * u);
-    ctx.lineTo(lx - 11 * u, ly);
-    ctx.closePath();
-    ctx.stroke();
+    if (isMissile && (lockState === 'ACQ' || lockState === 'LOCKED')) {
+      const half = 15 * u;
+      ctx.globalAlpha = 0.96;
+      ctx.strokeStyle = hudAmber;
+      ctx.lineWidth = 1.75 * u;
+      ctx.strokeRect(lx - half, ly - half, half * 2, half * 2);
+      ctx.beginPath();
+      ctx.moveTo(lx - half - 7 * u, ly);
+      ctx.lineTo(lx - half, ly);
+      ctx.moveTo(lx + half, ly);
+      ctx.lineTo(lx + half + 7 * u, ly);
+      ctx.moveTo(lx, ly - half - 7 * u);
+      ctx.lineTo(lx, ly - half);
+      ctx.moveTo(lx, ly + half);
+      ctx.lineTo(lx, ly + half + 7 * u);
+      ctx.stroke();
 
-    const distFromReticle = Math.hypot(lxPct - 50, lyPct - centerYPct);
-    const labelAlpha =
-      distFromReticle <= 5
-        ? 0.43
-        : distFromReticle < 11
-          ? 0.43 + ((distFromReticle - 5) / 6) * 0.49
-          : 0.92;
-    ctx.globalAlpha = labelAlpha;
-    ctx.fillStyle = lockColor;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.font = monoFont(10, 600);
-    ctx.fillText(`${ac.lockedTargetScreen.distanceM}m`, lx + 9 * u, ly + 6 * u);
+      ctx.fillStyle = hudAmber;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.font = monoFont(9, 700);
+      ctx.fillText(lockState === 'LOCKED' ? 'LOCK · RDY' : 'ACQ', lx, ly - half - 9 * u);
+      ctx.textBaseline = 'top';
+      ctx.font = monoFont(10, 700);
+      ctx.fillText(`${ac.lockedTargetScreen.distanceM}m`, lx, ly + half + 9 * u);
+    } else {
+      const lockColor = ccipInRange ? hudAmber : hudGreen;
+
+      ctx.globalAlpha = 0.95;
+      ctx.strokeStyle = lockColor;
+      ctx.lineWidth = 1.35 * u;
+      ctx.beginPath();
+      ctx.moveTo(lx, ly - 11 * u);
+      ctx.lineTo(lx + 11 * u, ly);
+      ctx.lineTo(lx, ly + 11 * u);
+      ctx.lineTo(lx - 11 * u, ly);
+      ctx.closePath();
+      ctx.stroke();
+
+      const distFromReticle = Math.hypot(lxPct - 50, lyPct - centerYPct);
+      const labelAlpha =
+        distFromReticle <= 5
+          ? 0.43
+          : distFromReticle < 11
+            ? 0.43 + ((distFromReticle - 5) / 6) * 0.49
+            : 0.92;
+      ctx.globalAlpha = labelAlpha;
+      ctx.fillStyle = lockColor;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.font = monoFont(10, 600);
+      ctx.fillText(`${ac.lockedTargetScreen.distanceM}m`, lx + 9 * u, ly + 6 * u);
+    }
   }
 
   ctx.restore();
