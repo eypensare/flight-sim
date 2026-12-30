@@ -459,6 +459,14 @@ export class InputManager {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    if (e.code === 'F1') {
+      e.preventDefault();
+      if (!e.repeat && (this.isPlaying || this.isReplayActive)) {
+        this.callbacks.onToggleHud?.();
+      }
+      return;
+    }
+
     const t = e.target;
     if (
       t instanceof HTMLInputElement ||
@@ -484,7 +492,7 @@ export class InputManager {
     }
 
     if (!e.repeat) {
-      if ((e.code === 'F1' || e.code === 'KeyY') && this.isPlaying) {
+      if (e.code === 'KeyY' && (this.isPlaying || this.isReplayActive)) {
         e.preventDefault();
         this.callbacks.onToggleHud?.();
         return;
