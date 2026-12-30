@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { TelemetryData } from '../../engine/types';
 
 interface FpvHudProps {
@@ -129,14 +129,27 @@ export function FpvHud({
   const pitchOffsetPx = clampedPitch * 2.2;
   const rollAngle = -telemetry.rollDeg;
 
+  // Impact reticle feedback (e.g. Kamikaze strike hit-marker ×)
+  const hitSeq = telemetry.combatFeedback?.hitSeq ?? 0;
+  const prevHitRef = useRef<number>(hitSeq);
+  const [hitMarkerId, setHitMarkerId] = useState<number>(0);
+
+  useEffect(() => {
+    if (hitSeq === prevHitRef.current) return;
+    prevHitRef.current = hitSeq;
+    setHitMarkerId(hitSeq);
+    const t = window.setTimeout(() => setHitMarkerId(0), 270);
+    return () => window.clearTimeout(t);
+  }, [hitSeq]);
+
   return (
     <div className="relative flex-1 flex items-center justify-between my-2">
       {/* LEFT: Throttle Bar + Speed */}
       <div
-        className={`flex items-center border border-white/20 rounded-xl shadow-[0_4px_16px_rgba(0,0,0,0.55)] ${
+        className={`flex items-center border border-[#28303a] rounded-[3px] shadow-[0_4px_16px_rgba(0,0,0,0.55)] hud-mobile-scale origin-left ${
           isTouchDevice
-            ? 'gap-2.5 px-2.5 py-1.5 bg-zinc-950/60 scale-90 origin-left'
-            : 'gap-3.5 px-3 py-2.5 bg-zinc-950/70 backdrop-blur-md'
+            ? 'gap-2.5 px-2.5 py-1.5 bg-[#0b0e13]/72'
+            : 'gap-3.5 px-3 py-2.5 bg-[#0b0e13]/82'
         }`}
       >
         <div className="flex flex-col items-center gap-1">
@@ -165,7 +178,7 @@ export function FpvHud({
       {isFpv && (
         <div
           className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center ${
-            isTouchDevice ? 'w-44 h-44' : 'w-56 h-56 sm:w-72 sm:h-72'
+            isTouchDevice ? 'w-40 h-40' : 'w-48 h-48 sm:w-56 sm:h-56 md:w-72 md:h-72'
           }`}
         >
           <svg viewBox="-140 -140 280 280" className="w-full h-full overflow-visible" aria-hidden="true">
@@ -231,12 +244,28 @@ export function FpvHud({
         </div>
       )}
 
+      {hitMarkerId > 0 && (
+        <div
+          key={`fpv-hm-${hitMarkerId}`}
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none reticle-hit-flash"
+        >
+          <svg viewBox="-20 -20 40 40" className="w-12 h-12 overflow-visible" aria-hidden="true">
+            <g stroke="#f87171" strokeWidth="2.4" strokeLinecap="square">
+              <line x1="-13" y1="-13" x2="-5" y2="-5" />
+              <line x1="13" y1="-13" x2="5" y2="-5" />
+              <line x1="-13" y1="13" x2="-5" y2="5" />
+              <line x1="13" y1="13" x2="5" y2="5" />
+            </g>
+          </svg>
+        </div>
+      )}
+
       {/* RIGHT: Altitude & Heading */}
       <div
-        className={`flex flex-col items-end border border-white/20 rounded-xl shadow-[0_4px_16px_rgba(0,0,0,0.55)] ${
+        className={`flex flex-col items-end border border-[#28303a] rounded-[3px] shadow-[0_4px_16px_rgba(0,0,0,0.55)] hud-mobile-scale origin-right ${
           isTouchDevice
-            ? 'gap-2 px-2.5 py-1.5 bg-zinc-950/60 scale-90 origin-right'
-            : 'gap-3 px-3 py-2.5 bg-zinc-950/70 backdrop-blur-md'
+            ? 'gap-2 px-2.5 py-1.5 bg-[#0b0e13]/72'
+            : 'gap-3 px-3 py-2.5 bg-[#0b0e13]/82'
         }`}
       >
         <div className="flex flex-col items-end">
