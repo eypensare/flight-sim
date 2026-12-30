@@ -104,24 +104,24 @@ export function SettingsPanel({
 
   return (
     <div
-      className={`w-full max-w-4xl max-h-[calc(100vh-2rem)] flex flex-col rounded-2xl ${GLASS_PANEL} overflow-hidden`}
+      className={`w-full max-w-4xl max-h-[calc(100dvh-1.5rem)] flex flex-col rounded-[3px] ${GLASS_PANEL} overflow-hidden`}
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-white/10">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-[#222933]">
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/12 border border-white/10 text-xs text-zinc-200 transition-all duration-200 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[#121720] hover:bg-[#1a222e] border border-[#28313c] text-xs text-zinc-200 transition-colors duration-150 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>{backLabel}</span>
           </button>
           <div>
-            <div className="text-[10px] font-semibold tracking-[0.2em] uppercase text-zinc-400">
-              CANLI ÖNİZLEME
+            <div className="font-mono text-[10px] font-semibold tracking-[0.2em] uppercase text-[#e5951a]">
+              SYS // SİMÜLASYON AYARLARI
             </div>
-            <h2 className="text-base font-semibold tracking-tight text-white">
+            <h2 className="text-base font-semibold tracking-tight text-zinc-100">
               Ayarlar
             </h2>
           </div>
@@ -130,7 +130,7 @@ export function SettingsPanel({
         <button
           type="button"
           onClick={onReset}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/12 border border-white/10 text-xs text-zinc-400 hover:text-white transition-all duration-200 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[#121720] hover:bg-[#1a222e] border border-[#28313c] text-xs text-zinc-300 hover:text-white transition-colors duration-150 cursor-pointer"
         >
           <RotateCcw className="w-3.5 h-3.5" />
           <span>Varsayılanlara Sıfırla</span>
@@ -138,7 +138,7 @@ export function SettingsPanel({
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 px-5 pt-2 border-b border-white/10">
+      <div className="flex gap-1 px-4 sm:px-5 pt-2 border-b border-[#222933] overflow-x-auto">
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -147,10 +147,10 @@ export function SettingsPanel({
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-2 px-4 py-2 -mb-px text-xs font-medium border-b-2 transition cursor-pointer ${
+              className={`shrink-0 flex items-center gap-2 px-4 py-2 -mb-px text-xs font-medium border-b-2 transition-colors cursor-pointer ${
                 isActive
-                  ? 'border-zinc-100 text-white'
-                  : 'border-transparent text-zinc-500 hover:text-zinc-200'
+                  ? 'border-[#e5951a] text-white'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -219,12 +219,12 @@ export function SettingsPanel({
                     setIsDraggingDrone(false);
                   }}
                   onClick={() => droneInputRef.current?.click()}
-                  className={`rounded-md border border-dashed px-3 py-3 transition cursor-pointer flex items-center justify-between gap-3 ${
+                  className={`rounded-[2px] border border-dashed px-3 py-3 transition-colors cursor-pointer flex items-center justify-between gap-3 ${
                     isDraggingDrone
-                      ? 'border-white bg-white/10'
+                      ? 'border-[#e5951a] bg-[#d97706]/10'
                       : customDroneName
-                        ? 'border-white/40 bg-white/[0.05]'
-                        : 'border-white/20 bg-white/[0.02] hover:border-white/40 hover:bg-white/[0.05]'
+                        ? 'border-[#d97706]/60 bg-[#141a22]'
+                        : 'border-[#2d3643] bg-[#0f131a] hover:border-[#4b5c72]'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -270,16 +270,16 @@ export function SettingsPanel({
                         {settings.customDroneYawDeg}°
                       </span>
                     </div>
-                    <div className="grid grid-cols-4 gap-1 p-1 rounded-md bg-black/40 border border-white/10">
+                    <div className="grid grid-cols-4 gap-1 p-0.5 rounded-[2px] bg-[#080a0e] border border-[#242c36]">
                       {DRONE_YAW_OPTIONS.map((deg) => (
                         <button
                           key={deg}
                           type="button"
                           onClick={() => update('customDroneYawDeg', deg)}
-                          className={`py-1.5 text-xs font-mono font-medium rounded transition cursor-pointer ${
+                          className={`py-1.5 text-xs font-mono font-medium rounded-[2px] border tabular-nums transition-colors cursor-pointer ${
                             settings.customDroneYawDeg === deg
-                              ? 'bg-white text-zinc-950 shadow-sm'
-                              : 'text-zinc-400 hover:text-white'
+                              ? 'bg-[#1a222d] border-[#d97706]/85 text-white'
+                              : 'border-transparent text-zinc-400 hover:text-white'
                           }`}
                         >
                           {deg}°
