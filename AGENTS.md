@@ -15,7 +15,7 @@ Bu dosyadaki kurallar tüm AI kodlama/otomasyon oturumları (Antigravity, Orches
   - Görev tamamlanıp doğrulamalar geçtiğinde GitHub'da **`main` dalına hedefleyen bir Pull Request (PR)** aç; PR açıklamasına yapılan değişikliklerin özetini ve test/doğrulama sonucunu ekle.
 - **Kesinlikle Yasak Olanlar:**
   - **`main` dalına doğrudan commit veya push ATMA.**
-  - **PR'ları kendi başına `main` dalına MERGE ETME.** Merge butonu her zaman kullanıcıdadır.
+  - **Kullanıcı ilgili sohbette açıkça onay vermeden PR'ları kendi başına `main` dalına MERGE ETME.**
   - `git push --force`, `git reset --hard` veya geçmişi silen yıkıcı Git komutlarını **kullanma**.
 
 ## 2. Zorunlu Mikro-Commit Politikası
