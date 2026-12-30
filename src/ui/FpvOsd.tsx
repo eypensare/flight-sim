@@ -24,6 +24,12 @@ interface FpvOsdProps {
   inputManager?: InputManager | null;
   onRequestPointerLock: () => void;
   onToggleReplayPause: () => void;
+  onSetReplayPaused: (paused: boolean) => void;
+  onSetReplayTrim: (
+    inProgress01: number,
+    outProgress01: number,
+    editedHandle?: 'in' | 'out'
+  ) => void;
   onExitReplay: () => void;
   onSeekReplay: (progress01: number) => void;
   onCycleCamera: () => void;
@@ -42,6 +48,8 @@ export function FpvOsd({
   inputManager = null,
   onRequestPointerLock,
   onToggleReplayPause,
+  onSetReplayPaused,
+  onSetReplayTrim,
   onExitReplay,
   onSeekReplay,
   onCycleCamera,
@@ -72,6 +80,12 @@ export function FpvOsd({
   const weapons = ac?.weapons ?? [];
 
   const hudHidden = Boolean(telemetry.hudHidden);
+
+  useEffect(() => {
+    if (isReplay) {
+      setExportRange('full');
+    }
+  }, [isReplay]);
 
   useEffect(() => {
     if ((phase !== 'playing' && phase !== 'paused') || isReplay || hudHidden) {
@@ -359,6 +373,8 @@ export function FpvOsd({
         onChangeExportFormat={setExportFormat}
         onChangeExportRange={setExportRange}
         onToggleReplayPause={onToggleReplayPause}
+        onSetReplayPaused={onSetReplayPaused}
+        onSetReplayTrim={onSetReplayTrim}
         onExitReplay={onExitReplay}
         onSeekReplay={onSeekReplay}
         onCycleCamera={onCycleCamera}
