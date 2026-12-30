@@ -14,4 +14,8 @@ https://eypensare.github.io/flight-sim/
 ## Teknolojiler
 React, TypeScript, Vite, Three.js, Rapier3D, Tailwind CSS
 
+## Lisans & Üçüncü Taraf Varlıklar
+- **Kaynak Kod:** Bu projenin kaynak kodları **GNU GPL v3.0** lisansı altında sunulmaktadır. Ayrıntılar için [LICENSE](./LICENSE) dosyasına bakın.
+- **3B Modeller & Medya Varlıkları:** `public/` dizinindeki üçüncü taraf 3B modeller ve medya varlıkları kendi orijinal üreticilerine ve lisanslarına tabidir. Ayrıntılar için [THIRD_PARTY_ASSETS.md](./THIRD_PARTY_ASSETS.md) dosyasını inceleyin.
+
 
