@@ -270,6 +270,7 @@ export interface ReplayExportState {
   fps: ReplayExportFps;
   format: ReplayExportFormat;
   range: ReplayExportRange;
+  clipDurationSec?: number;
   progress: number; // 0..1
   stage?: ReplayExportStage;
   stageLabel?: string;
@@ -283,6 +284,10 @@ export interface ReplayState {
   currentTimeSec: number;
   durationSec: number;
   progress: number; // 0..1
+  trimStartSec?: number;
+  trimEndSec?: number;
+  trimInProgress?: number; // 0..1
+  trimOutProgress?: number; // 0..1
   hasFrames?: boolean;
   enteredFromCrash?: boolean;
   exportState?: ReplayExportState;
