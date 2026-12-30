@@ -1,11 +1,23 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
-import type { AircraftAudioProfile, AircraftId, DroneProfile, ReplayExportPreset } from './types';
+import {
+  REPLAY_FPS_OPTIONS,
+  REPLAY_RESOLUTION_OPTIONS,
+  buildReplayExportPreset,
+  type AircraftAudioProfile,
+  type AircraftId,
+  type DroneProfile,
+  type ReplayExportFps,
+  type ReplayExportPreset,
+  type ReplayExportResolution,
+  type ReplayExportStage,
+} from './types';
 import type { ReplayExplosionEvent } from './ReplayManager';
 import type { AudioEngine, OfflineReplayAudioSample } from './AudioEngine';
 
 export interface OfflineMp4ExportParams {
   canvas: HTMLCanvasElement;
   preset: ReplayExportPreset;
+  videoConfig?: VideoEncoderConfig;
   durationSec: number;
   droneProfile: DroneProfile;
   audioProfile?: AircraftAudioProfile;
@@ -17,7 +29,14 @@ export interface OfflineMp4ExportParams {
   sampleAudioTimeline: (stepSec: number) => OfflineReplayAudioSample[];
   renderFrameAt: (timeSec: number, dt: number, frameExplosions: ReplayExplosionEvent[]) => void;
   onProgress: (progress01: number) => void;
+  onStageChange?: (stage: ReplayExportStage, label: string) => void;
   isCancelled: () => boolean;
+}
+
+export interface ResolvedMp4Preset {
+  preset: ReplayExportPreset;
+  videoConfig: VideoEncoderConfig;
+  fallbackNotice?: string;
 }
 
 export function isWebCodecsMp4Supported(): boolean {
@@ -28,6 +47,21 @@ export function isWebCodecsMp4Supported(): boolean {
   );
 }
 
+const H264_LEVELS: ReadonlyArray<{ hex: string; maxFs: number; maxMbps: number }> = [
+  { hex: '1e', maxFs: 1620, maxMbps: 40_500 }, // L3.0
+  { hex: '1f', maxFs: 3600, maxMbps: 108_000 }, // L3.1
+  { hex: '28', maxFs: 8192, maxMbps: 245_760 }, // L4.0
+  { hex: '2a', maxFs: 8704, maxMbps: 522_240 }, // L4.2
+  { hex: '32', maxFs: 22080, maxMbps: 589_824 }, // L5.0
+  { hex: '33', maxFs: 36864, maxMbps: 983_040 }, // L5.1
+  { hex: '34', maxFs: 36864, maxMbps: 2_073_600 }, // L5.2
+  { hex: '3c', maxFs: 139264, maxMbps: 4_177_920 }, // L6.0
+  { hex: '3d', maxFs: 139264, maxMbps: 8_355_840 }, // L6.1
+  { hex: '3e', maxFs: 139264, maxMbps: 16_711_680 }, // L6.2
+];
+
+const H264_PROFILES = ['6400', '4d00', '42e0', '4200'] as const;
+
 async function pickSupportedH264Config(
   width: number,
   height: number,
@@ -37,26 +71,115 @@ async function pickSupportedH264Config(
   // Ensure even dimensions for H.264
   const w = width & ~1;
   const h = height & ~1;
-  const candidates = ['avc1.640028', 'avc1.420028', 'avc1.42001f', 'avc1.42E01E'];
+  const mbFs = Math.ceil(w / 16) * Math.ceil(h / 16);
+  const mbPerSec = mbFs * fps;
 
-  for (const codec of candidates) {
-    const cfg: VideoEncoderConfig = {
-      codec,
-      width: w,
-      height: h,
-      bitrate,
-      framerate: fps,
-      latencyMode: 'quality',
-    };
-    try {
-      const res = await VideoEncoder.isConfigSupported(cfg);
-      if (res.supported) {
-        return cfg;
+  const validLevels = H264_LEVELS.filter(
+    (l) => mbFs <= l.maxFs && mbPerSec <= l.maxMbps
+  ).map((l) => l.hex);
+
+  const orderedLevels =
+    validLevels.length > 0
+      ? validLevels
+      : [...H264_LEVELS].reverse().slice(0, 4).map((l) => l.hex);
+
+  for (const level of orderedLevels) {
+    for (const profile of H264_PROFILES) {
+      const cfg: VideoEncoderConfig = {
+        codec: `avc1.${profile}${level}`,
+        width: w,
+        height: h,
+        bitrate,
+        framerate: fps,
+        latencyMode: 'quality',
+      };
+      try {
+        const res = await VideoEncoder.isConfigSupported(cfg);
+        if (res.supported) {
+          return cfg;
+        }
+      } catch {
+        // Try next H.264 profile/level
       }
-    } catch {
-      // Try next H.264 profile/level
     }
   }
+  return null;
+}
+
+export async function resolveSupportedMp4Preset(
+  requestedResolution: ReplayExportResolution,
+  requestedFps: ReplayExportFps,
+  maxTextureSize?: number
+): Promise<ResolvedMp4Preset | null> {
+  if (!isWebCodecsMp4Supported()) return null;
+
+  const reqOpt =
+    REPLAY_RESOLUTION_OPTIONS.find((r) => r.id === requestedResolution) ??
+    REPLAY_RESOLUTION_OPTIONS[3];
+
+  const allowedResolutions = maxTextureSize
+    ? REPLAY_RESOLUTION_OPTIONS.filter(
+        (r) => r.width <= maxTextureSize && r.height <= maxTextureSize
+      )
+    : [...REPLAY_RESOLUTION_OPTIONS];
+
+  const pool =
+    allowedResolutions.length > 0
+      ? allowedResolutions
+      : [REPLAY_RESOLUTION_OPTIONS[0]];
+
+  const candidates: Array<{ res: ReplayExportResolution; fps: ReplayExportFps }> = [];
+  const seen = new Set<string>();
+  const pushCandidate = (res: ReplayExportResolution, fps: ReplayExportFps) => {
+    const key = `${res}@${fps}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ res, fps });
+  };
+
+  // 1. Requested resolution with descending FPS <= requestedFps
+  const descFps = [...REPLAY_FPS_OPTIONS].sort((a, b) => b - a);
+  if (pool.some((r) => r.id === requestedResolution)) {
+    for (const fps of descFps) {
+      if (fps <= requestedFps) {
+        pushCandidate(requestedResolution, fps);
+      }
+    }
+  }
+
+  // 2. Lower resolutions in descending order with min(requestedFps, 60) then 30
+  const lowerResolutions = [...pool]
+    .filter((r) => r.width < reqOpt.width)
+    .sort((a, b) => b.width - a.width);
+
+  for (const r of lowerResolutions) {
+    const cappedFps: ReplayExportFps = requestedFps > 60 ? 60 : requestedFps;
+    pushCandidate(r.id, cappedFps);
+    if (cappedFps > 30) {
+      pushCandidate(r.id, 30);
+    }
+  }
+
+  for (const cand of candidates) {
+    const preset = buildReplayExportPreset(cand.res, cand.fps);
+    const videoConfig = await pickSupportedH264Config(
+      preset.width,
+      preset.height,
+      preset.fps,
+      preset.videoBitsPerSecond
+    );
+    if (videoConfig) {
+      const actualOpt =
+        REPLAY_RESOLUTION_OPTIONS.find((r) => r.id === cand.res) ?? reqOpt;
+      const isFallback =
+        cand.res !== requestedResolution || cand.fps !== requestedFps;
+      const fallbackNotice = isFallback
+        ? `Donanım sınırı: ${reqOpt.label} ${requestedFps} FPS yerine ${actualOpt.label} ${cand.fps} FPS kullanılıyor`
+        : undefined;
+      return { preset, videoConfig, fallbackNotice };
+    }
+  }
+
   return null;
 }
 
@@ -90,6 +213,7 @@ export async function exportReplayMp4Offline(
   const {
     canvas,
     preset,
+    videoConfig: providedVideoConfig,
     durationSec,
     droneProfile,
     audioProfile,
@@ -101,18 +225,24 @@ export async function exportReplayMp4Offline(
     sampleAudioTimeline,
     renderFrameAt,
     onProgress,
+    onStageChange,
     isCancelled,
   } = params;
 
-  const videoConfig = await pickSupportedH264Config(
-    preset.width,
-    preset.height,
-    preset.fps,
-    preset.videoBitsPerSecond
-  );
+  const videoConfig =
+    providedVideoConfig ??
+    (await pickSupportedH264Config(
+      preset.width,
+      preset.height,
+      preset.fps,
+      preset.videoBitsPerSecond
+    ));
   if (!videoConfig) {
     throw new Error('H.264 VideoEncoder desteklenmiyor.');
   }
+
+  onStageChange?.('preparing', 'Ses ve sahne hazırlanıyor');
+  onProgress(0.01);
 
   const audioConfig = await pickSupportedAacConfig();
   let renderedAudio: AudioBuffer | null = null;
@@ -190,6 +320,10 @@ export async function exportReplayMp4Offline(
   const frameDurationUs = Math.round(1_000_000 / fps);
 
   let prevTime = -0.0001;
+  let lastYieldMs = performance.now();
+
+  onStageChange?.('rendering_frames', 'Kareler işleniyor');
+  onProgress(0.03);
 
   try {
     for (let i = 0; i < totalFrames; i++) {
@@ -230,14 +364,19 @@ export async function exportReplayMp4Offline(
       videoEncoder.encode(vf, { keyFrame: i % fps === 0 });
       vf.close();
 
-      if (i % 3 === 0 || i === totalFrames - 1) {
-        onProgress(Math.min(0.95, ((i + 1) / totalFrames) * (hasAudio ? 0.92 : 0.98)));
+      const nowMs = performance.now();
+      if (nowMs - lastYieldMs >= 16 || i === totalFrames - 1) {
+        lastYieldMs = nowMs;
+        const maxFramePct = hasAudio ? 0.88 : 0.96;
+        onProgress(Math.min(maxFramePct, 0.03 + ((i + 1) / totalFrames) * (maxFramePct - 0.03)));
         await new Promise((r) => setTimeout(r, 0));
       }
     }
 
     // Encode offline-rendered AAC audio track if supported
     if (audioEncoder && renderedAudio && !isCancelled()) {
+      onStageChange?.('encoding_audio', 'Ses birleştiriliyor');
+      onProgress(0.89);
       const numChannels = renderedAudio.numberOfChannels;
       const sampleRate = renderedAudio.sampleRate;
       const totalSamples = renderedAudio.length;
@@ -268,7 +407,11 @@ export async function exportReplayMp4Offline(
         audioEncoder.encode(audioData);
         audioData.close();
 
-        if ((offset / chunkFrames) % 24 === 0) {
+        const nowMs = performance.now();
+        if (nowMs - lastYieldMs >= 16) {
+          lastYieldMs = nowMs;
+          const audioRatio = Math.min(1, (offset + frames) / Math.max(1, totalSamples));
+          onProgress(0.89 + audioRatio * 0.07);
           await new Promise((r) => setTimeout(r, 0));
         }
       }
@@ -276,6 +419,8 @@ export async function exportReplayMp4Offline(
       audioEncoder.close();
     }
 
+    onStageChange?.('finalizing', 'Dosya hazırlanıyor');
+    onProgress(0.98);
     await videoEncoder.flush();
     videoEncoder.close();
 
@@ -283,6 +428,7 @@ export async function exportReplayMp4Offline(
     if (isCancelled()) return null;
 
     muxer.finalize();
+    onStageChange?.('done', 'Dosya indirildi');
     onProgress(1);
     return new Blob([target.buffer], { type: 'video/mp4' });
   } catch (err) {
