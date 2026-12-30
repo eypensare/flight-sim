@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Crosshair, Maximize, Minimize, Pause, Repeat, Target, ZoomIn } from 'lucide-react';
+import { Camera, Crosshair, Flame, Maximize, Minimize, Pause, Repeat, Target, ZoomIn } from 'lucide-react';
 import type { InputManager } from '../engine/InputManager';
 import type { GamePhase, TelemetryData } from '../engine/types';
 import { useIsTouchDevice } from './OrientationGuard';
@@ -350,6 +350,21 @@ export function TouchControls({
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
       >
+        {isArmedPlatform && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              inputManager.triggerFlare();
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-950/45 active:bg-amber-500/45 border border-amber-300/45 text-[9px] font-semibold tracking-wider text-amber-200/95 uppercase touch-none"
+          >
+            <Flame className="w-3 h-3" />
+            <span>FLR</span>
+          </button>
+        )}
+
         {isArmedPlatform && hasMultipleWeapons && (
           <button
             type="button"
