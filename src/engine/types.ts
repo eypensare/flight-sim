@@ -272,6 +272,7 @@ export interface ReplayExportState {
   range: ReplayExportRange;
   clipDurationSec?: number;
   progress: number; // 0..1
+  etaSec?: number | null;
   stage?: ReplayExportStage;
   stageLabel?: string;
   fallbackNotice?: string;
