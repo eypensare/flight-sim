@@ -37,3 +37,94 @@ body,
 input[type="range"] {
   touch-action: pan-x;
 }
+
+@keyframes replayJetInfinity {
+  0% {
+    offset-distance: 0%;
+  }
+  100% {
+    offset-distance: 100%;
+  }
+}
+
+@keyframes replayTrailInfinity {
+  0% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: -1000;
+  }
+}
+
+@keyframes replayHeadInfinity {
+  0% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: -1000;
+  }
+}
+
+@keyframes replayCheckRing {
+  0% {
+    stroke-dashoffset: 180;
+    opacity: 0.4;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes replayCheckTick {
+  0% {
+    stroke-dashoffset: 100;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes replayExportCardIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.replay-export-card {
+  animation: replayExportCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.replay-infinity-trail {
+  stroke-dasharray: 165 835;
+  animation: replayTrailInfinity 3.2s linear infinite;
+}
+
+.replay-infinity-head {
+  stroke-dasharray: 52 948;
+  animation: replayHeadInfinity 3.2s linear infinite;
+}
+
+.replay-infinity-jet {
+  offset-rotate: auto;
+  animation: replayJetInfinity 3.2s linear infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.replay-check-ring {
+  stroke-dasharray: 180;
+  stroke-dashoffset: 180;
+  animation: replayCheckRing 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.replay-check-tick {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: replayCheckTick 0.38s cubic-bezier(0.22, 1, 0.36, 1) 0.16s forwards;
+}
