@@ -516,20 +516,20 @@ export function App(): React.ReactElement {
   }, []);
 
   return (
-    <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-[#09090b] text-zinc-100 select-none">
+    <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-[#0a0d12] text-zinc-100 select-none">
       {/* Three.js Canvas Host */}
       <div ref={canvasHostRef} className="absolute inset-0" />
 
       {/* Initialization Loading Overlay */}
       {isLoading && (
-        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#09090b]/90 backdrop-blur-md">
-          <div className="flex flex-col items-center gap-4 px-8 py-7 rounded-2xl bg-zinc-950/80 backdrop-blur-xl border border-white/10 shadow-2xl">
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#0a0d12]/94">
+          <div className="flex flex-col items-center gap-4 px-8 py-7 rounded-[3px] bg-[#0c0f14]/96 border border-[#262e38] shadow-2xl">
             <div className="relative h-10 w-10">
-              <div className="absolute inset-0 rounded-full border-2 border-white/15" />
-              <div className="absolute inset-0 rounded-full border-2 border-t-zinc-100 animate-spin" />
+              <div className="absolute inset-0 rounded-full border-2 border-[#262e38]" />
+              <div className="absolute inset-0 rounded-full border-2 border-t-[#e5951a] animate-spin" />
             </div>
             <div className="text-center space-y-1">
-              <div className="font-mono text-xs tracking-[0.25em] uppercase text-zinc-200">
+              <div className="font-mono text-xs tracking-[0.25em] uppercase text-zinc-100">
                 FLIGHT SIMULATOR YÜKLENİYOR
               </div>
               <div className="text-xs text-zinc-400">
@@ -542,11 +542,11 @@ export function App(): React.ReactElement {
 
       {/* Map Loading Overlay (preset switch or custom GLB/FBX/OBJ load) */}
       {!isLoading && isMapLoading && (
-        <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-[#09090b]/70 backdrop-blur-md">
-          <div className="flex flex-col items-center gap-4 px-8 py-7 rounded-2xl bg-zinc-950/80 backdrop-blur-xl border border-white/10 shadow-2xl">
+        <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-[#0a0d12]/78">
+          <div className="flex flex-col items-center gap-4 px-8 py-7 rounded-[3px] bg-[#0c0f14]/96 border border-[#262e38] shadow-2xl">
             <div className="relative h-9 w-9">
-              <div className="absolute inset-0 rounded-full border-2 border-white/15" />
-              <div className="absolute inset-0 rounded-full border-2 border-t-white animate-spin" />
+              <div className="absolute inset-0 rounded-full border-2 border-[#262e38]" />
+              <div className="absolute inset-0 rounded-full border-2 border-t-[#e5951a] animate-spin" />
             </div>
             <div className="text-center space-y-1">
               <div className="font-mono text-xs tracking-[0.22em] uppercase text-zinc-100">
@@ -562,8 +562,8 @@ export function App(): React.ReactElement {
 
       {/* Initialization Error State */}
       {!isLoading && initError && (
-        <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-[#09090b]/95">
-          <div className="max-w-md w-full rounded-2xl bg-zinc-950/85 backdrop-blur-xl border border-red-500/30 p-6 shadow-2xl space-y-4">
+        <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-[#0a0d12]/96">
+          <div className="max-w-md w-full rounded-[3px] bg-[#0c0f14]/96 border border-red-500/45 p-6 shadow-2xl space-y-4">
             <div className="font-mono text-xs tracking-[0.2em] uppercase text-red-400">
               BAŞLATMA HATASI
             </div>
@@ -571,7 +571,7 @@ export function App(): React.ReactElement {
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="w-full py-2.5 px-4 rounded-xl bg-white text-zinc-950 font-semibold text-sm tracking-wide hover:bg-zinc-200 transition cursor-pointer"
+              className="w-full py-2.5 px-4 rounded-[2px] bg-[#c97a10] hover:bg-[#dc8816] border border-[#f59e0b]/80 text-[#090b0e] font-bold text-sm tracking-[0.14em] uppercase transition-colors cursor-pointer"
             >
               SAYFAYI YENİLE
             </button>
