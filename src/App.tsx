@@ -14,7 +14,9 @@ import {
   type LightingPreset,
   type MapSource,
   type ReplayExportFormat,
-  type ReplayExportQuality,
+  type ReplayExportFps,
+  type ReplayExportRange,
+  type ReplayExportResolution,
   type TelemetryData,
 } from './engine/types';
 import { MainMenu } from './ui/MainMenu';
@@ -468,9 +470,18 @@ export function App(): React.ReactElement {
     engineRef.current?.cycleCameraMode();
   }, []);
 
+  const handleStartReplay = useCallback(() => {
+    engineRef.current?.toggleReplay();
+  }, []);
+
   const handleStartReplayExport = useCallback(
-    (quality: ReplayExportQuality, format: ReplayExportFormat) => {
-      engineRef.current?.startReplayExport(quality, format);
+    (
+      resolution: ReplayExportResolution,
+      fps: ReplayExportFps,
+      format: ReplayExportFormat,
+      range: ReplayExportRange
+    ) => {
+      engineRef.current?.startReplayExport(resolution, fps, format, range);
     },
     []
   );
@@ -581,6 +592,7 @@ export function App(): React.ReactElement {
       {/* Pause, Crash & Target Destroyed Overlays */}
       {!isLoading &&
         !initError &&
+        !telemetry.replay?.active &&
         (phase === 'paused' ||
           phase === 'crashed' ||
           phase === 'target_destroyed') && (
@@ -594,6 +606,7 @@ export function App(): React.ReactElement {
             onResume={handleResume}
             onRestart={handleRestart}
             onReturnToMenu={handleReturnToMenu}
+            onStartReplay={handleStartReplay}
             customDroneName={customDroneName}
             isDroneModelLoading={isDroneModelLoading}
             droneModelError={droneModelError}
