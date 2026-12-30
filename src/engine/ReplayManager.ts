@@ -119,19 +119,19 @@ const INITIAL_CAPACITY = SAMPLE_HZ * 60; // 3600 samples (60s @ 60Hz)
 const MAX_CAPACITY = SAMPLE_HZ * 60 * 30; // 108000 samples (30 min @ 60Hz)
 const MAX_SECONDS = MAX_CAPACITY / SAMPLE_HZ; // 1800s (30 min)
 
-function growFloat32(src: Float32Array, nextCap: number): Float32Array {
+function growFloat32(src: Float32Array, nextCap: number): Float32Array<ArrayBuffer> {
   const dst = new Float32Array(nextCap);
   dst.set(src);
   return dst;
 }
 
-function growUint16(src: Uint16Array, nextCap: number): Uint16Array {
+function growUint16(src: Uint16Array, nextCap: number): Uint16Array<ArrayBuffer> {
   const dst = new Uint16Array(nextCap);
   dst.set(src);
   return dst;
 }
 
-function growUint8(src: Uint8Array, nextCap: number): Uint8Array {
+function growUint8(src: Uint8Array, nextCap: number): Uint8Array<ArrayBuffer> {
   const dst = new Uint8Array(nextCap);
   dst.set(src);
   return dst;
