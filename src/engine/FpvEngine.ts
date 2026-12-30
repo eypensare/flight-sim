@@ -28,6 +28,7 @@ import {
   resolveSupportedMp4Preset,
 } from './ReplayMp4Exporter';
 import { renderHudToCanvas } from './ReplayHudRenderer';
+import { detectTouchDevice, triggerHaptic } from '../ui/OrientationGuard';
 import {
   AIRCRAFT_CATALOG,
   buildReplayExportPreset,
@@ -272,6 +273,8 @@ export class FpvEngine {
   private freeLookPitchRad = 0;
   private opticalZoomLevel = 0;
   private tmpSihaTargetPos = new THREE.Vector3();
+  private combatFeedback = { fireSeq: 0, hitSeq: 0, killSeq: 0, lockSeq: 0 };
+  private lastFireFeedbackTime = 0;
 
   // Dynamic camera feel state
   private cameraShake = 0;
@@ -647,10 +650,15 @@ export class FpvEngine {
       onToggleFlir: () => {
         if (
           this.phase === 'playing' &&
-          (this.mode === 'siha' || this.aircraftId === 'mq9_reaper') &&
+          (this.mode === 'siha' || this.isFixedWingActive) &&
           !this.replay.isActive()
         ) {
           this.toggleFlir();
+        }
+      },
+      onLockTarget: () => {
+        if (this.phase === 'playing' && !this.replay.isActive()) {
+          this.lockAircraftTarget();
         }
       },
       onToggleLoiter: () => {
@@ -733,6 +741,7 @@ export class FpvEngine {
 
     window.addEventListener('resize', this.boundResize);
 
+    this.syncMobileCombatAssist();
     this.initialized = true;
     this.lastFrameTime = performance.now();
     this.emitTelemetryNow();
@@ -837,6 +846,8 @@ export class FpvEngine {
     this.freeLookYawRad = 0;
     this.freeLookPitchRad = 0;
     this.opticalZoomLevel = 0;
+    this.combatFeedback = { fireSeq: 0, hitSeq: 0, killSeq: 0, lockSeq: 0 };
+    this.lastFireFeedbackTime = 0;
     this.kamikazeHitPending = false;
     this.kamikazeHitDelayTimer = 0;
     this.kamikazeRespawnCamTimer = 0;
@@ -988,6 +999,7 @@ export class FpvEngine {
     }
 
     this.applyModePhysics(mode);
+    this.syncMobileCombatAssist();
 
     const hasGroundTargets =
       mode === 'kamikaze' || mode === 'siha' || mode === 'jet' || this.isFixedWingActive;
@@ -1139,6 +1151,8 @@ export class FpvEngine {
     this.freeLookYawRad = 0;
     this.freeLookPitchRad = 0;
     this.opticalZoomLevel = 0;
+    this.combatFeedback = { fireSeq: 0, hitSeq: 0, killSeq: 0, lockSeq: 0 };
+    this.lastFireFeedbackTime = 0;
     this.updateLensPassForCamera();
     this.updateCockpitMeshVisibility();
 
@@ -1183,6 +1197,47 @@ export class FpvEngine {
     return this.flirEnabled;
   }
 
+  public lockAircraftTarget(): void {
+    if (this.phase !== 'playing' || this.replay.isActive()) return;
+    if (this.cameraMode === 'gimbal' && (this.mode === 'siha' || this.aircraftId === 'mq9_reaper')) {
+      this.laserEnabled = true;
+      this.combatFeedback.lockSeq += 1;
+      triggerHaptic(15);
+      this.statusBanner = 'LAZER HEDEF KİLİDİ AKTİF';
+      this.statusBannerTimer = 1.5;
+      this.emitTelemetryNow();
+      return;
+    }
+    if (!this.isFixedWingActive) return;
+    const pose = this.physics.getDronePose();
+    const res = this.ballistics.cycleOrAcquireTargetLock(pose.position, pose.quaternion);
+    if (res.locked) {
+      this.combatFeedback.lockSeq += 1;
+      triggerHaptic(15);
+      this.statusBanner = res.switchedWeaponLabel
+        ? `KİLİT: ${res.distanceM ?? 0}M · ${res.switchedWeaponLabel.toUpperCase()}`
+        : `HEDEF KİLİTLENDİ · ${res.distanceM ?? 0}M`;
+    } else {
+      this.statusBanner = 'MENZİLDE HEDEF YOK';
+    }
+    this.statusBannerTimer = 1.5;
+    this.emitTelemetryNow();
+  }
+
+  private syncMobileCombatAssist(): void {
+    const isMobile = detectTouchDevice();
+    this.ballistics.setMobileAssist(isMobile);
+    this.kamikaze.setMobileAssist(isMobile);
+  }
+
+  private recordFireFeedback(): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - this.lastFireFeedbackTime < 90) return;
+    this.lastFireFeedbackTime = now;
+    this.combatFeedback.fireSeq += 1;
+    triggerHaptic(15);
+  }
+
   public toggleLaser(): boolean {
     this.laserEnabled = !this.laserEnabled;
     this.statusBanner = this.laserEnabled ? 'LAZER: AKTİF' : 'LAZER: KAPALI';
@@ -1220,6 +1275,7 @@ export class FpvEngine {
       continuousGunOnly
     );
     if (firedList.length > 0) {
+      this.recordFireFeedback();
       for (const fired of firedList) {
         this.replay.recordProjectileFire(
           fired.spec.id,
@@ -1258,6 +1314,7 @@ export class FpvEngine {
     const pose = this.physics.getDronePose();
     const drop = this.kamikaze.dropBomb(pose.position, pose.linvel);
     if (drop) {
+      this.recordFireFeedback();
       this.replay.recordBombDrop(drop.x, drop.y, drop.z, drop.vx, drop.vy, drop.vz);
       this.audio.playWeaponSound('bomb_release', 0.55);
       this.statusBanner = 'MÜHİMMAT BIRAKILDI';
@@ -2496,7 +2553,9 @@ export class FpvEngine {
   private updateLensPassForCamera(): void {
     if (!this.lensPass) return;
     const isHigh = this.settings.quality === 'high';
-    const flirActive = this.flirEnabled && (this.cameraMode === 'gimbal' || this.aircraftId === 'mq9_reaper');
+    const flirActive =
+      this.flirEnabled &&
+      (this.cameraMode === 'gimbal' || this.mode === 'siha' || this.isFixedWingActive);
     this.lensPass.uniforms.uFlir.value = flirActive ? 1.0 : 0.0;
 
     if (this.cameraMode === 'fpv' && !this.isFixedWingActive) {
@@ -2559,6 +2618,7 @@ export class FpvEngine {
 
   private handleResize(): void {
     if (this.disposed || this.replayExportActive) return;
+    this.syncMobileCombatAssist();
     const width = Math.max(this.container.clientWidth, window.innerWidth, 1);
     const height = Math.max(this.container.clientHeight, window.innerHeight, 1);
 
@@ -3103,12 +3163,20 @@ export class FpvEngine {
                   : shakeFromDist * 0.45
           );
           if (res.destroyedNow > 0) {
+            this.combatFeedback.hitSeq += 1;
+            this.combatFeedback.killSeq += 1;
+            triggerHaptic(15);
             this.statusBanner = `HEDEF İMHA (${spec.label.toUpperCase()})`;
             this.statusBannerTimer = 2.0;
           }
           this.emitTelemetryNow();
         }
       );
+      if (this.ballistics.consumeJustLocked()) {
+        this.combatFeedback.lockSeq += 1;
+        triggerHaptic(15);
+        this.emitTelemetryNow();
+      }
     }
 
     // Record 60Hz full-flight sample during live flight + brief post-crash tail
@@ -3135,6 +3203,9 @@ export class FpvEngine {
         this.replay.getRecordedTimeSec()
       );
       if (hit) {
+        this.combatFeedback.hitSeq += 1;
+        this.combatFeedback.killSeq += 1;
+        triggerHaptic(15);
         const hitScale = clamp(speedKmh / 140, 0.6, 1.2);
         this.kamikazeDronesRemaining = Math.max(0, this.kamikazeDronesRemaining - 1);
         this.cameraShake = 1.65;
@@ -3204,6 +3275,9 @@ export class FpvEngine {
             imp.destroyedNow > 0 ? 1.15 : 0.55
           );
           if (imp.destroyedNow > 0) {
+            this.combatFeedback.hitSeq += 1;
+            this.combatFeedback.killSeq += 1;
+            triggerHaptic(15);
             this.statusBanner = `HEDEF İMHA (+${imp.destroyedNow * 2} MÜHİMMAT)`;
             this.statusBannerTimer = 2.2;
           }
@@ -3793,7 +3867,9 @@ export class FpvEngine {
   }
 
   private render(): void {
-    const flirActive = this.flirEnabled && (this.cameraMode === 'gimbal' || this.aircraftId === 'mq9_reaper');
+    const flirActive =
+      this.flirEnabled &&
+      (this.cameraMode === 'gimbal' || this.mode === 'siha' || this.isFixedWingActive);
     const useComposer =
       this.composer !== null &&
       ((!this.replayExportActive && this.settings.bloomEnabled) ||
@@ -3956,6 +4032,7 @@ export class FpvEngine {
       aircraft: aircraftTelemetry,
       hudHidden: this.hudHidden,
       maxGForce: Math.round(this.flightMaxG * 10) / 10,
+      combatFeedback: { ...this.combatFeedback },
     };
   }
 
@@ -4038,6 +4115,7 @@ export class FpvEngine {
     telemetry.statusBanner = this.statusBannerTimer > 0 ? this.statusBanner : undefined;
     telemetry.hudHidden = this.hudHidden;
     telemetry.maxGForce = Math.round(this.flightMaxG * 10) / 10;
+    telemetry.combatFeedback = { ...this.combatFeedback };
     this.callbacks.onTelemetry(telemetry);
   }
 
