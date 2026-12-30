@@ -338,15 +338,29 @@ export function BaseHud({
   return (
     <div
       className={`pointer-events-none relative w-full h-full flex flex-col justify-between ${
-        isTouchDevice ? 'p-2.5 sm:p-4' : 'p-4 sm:p-6'
+        isTouchDevice ? 'text-[11px]' : ''
       }`}
-      style={OSD_TEXT_STYLE}
+      style={{
+        ...OSD_TEXT_STYLE,
+        paddingTop: isTouchDevice
+          ? 'max(8px, calc(env(safe-area-inset-top, 0px) + 6px))'
+          : 'max(16px, calc(env(safe-area-inset-top, 0px) + 12px))',
+        paddingRight: isTouchDevice
+          ? 'max(10px, calc(env(safe-area-inset-right, 0px) + 8px))'
+          : 'max(16px, calc(env(safe-area-inset-right, 0px) + 12px))',
+        paddingBottom: isTouchDevice
+          ? 'max(8px, calc(env(safe-area-inset-bottom, 0px) + 6px))'
+          : 'max(16px, calc(env(safe-area-inset-bottom, 0px) + 12px))',
+        paddingLeft: isTouchDevice
+          ? 'max(10px, calc(env(safe-area-inset-left, 0px) + 8px))'
+          : 'max(16px, calc(env(safe-area-inset-left, 0px) + 12px))',
+      }}
     >
       {/* TOP BAR */}
       <div className="flex items-start justify-between text-xs sm:text-sm tracking-wider">
         <div className="flex flex-col gap-1.5">
           {isReplay && (
-            <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#09090b]/88 border border-white/12 shadow-[0_8px_28px_rgba(0,0,0,0.55)] ${blurClass}`}>
+            <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-[3px] bg-[#0b0e13]/92 border border-[#28303a] shadow-[0_8px_28px_rgba(0,0,0,0.55)] ${blurClass}`}>
               {replay.paused ? (
                 <span className="inline-flex items-center gap-1.5 text-amber-200 font-bold text-xs tracking-[0.16em]">
                   <span className="inline-block h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.85)]" />
@@ -358,11 +372,11 @@ export function BaseHud({
                   REPLAY
                 </span>
               )}
-              <span className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/10 text-[10px] font-semibold tracking-wider text-zinc-100">
+              <span className="px-1.5 py-0.5 rounded-[2px] bg-[#161c24] border border-[#2a3340] text-[10px] font-semibold tracking-wider text-zinc-100">
                 {camLabel}
               </span>
               {isHudHidden && !isGoPro && (
-                <span className="px-1.5 py-0.5 rounded-md bg-zinc-800/90 border border-white/10 text-[10px] font-semibold tracking-wider text-zinc-300">
+                <span className="px-1.5 py-0.5 rounded-[2px] bg-zinc-800/90 border border-[#2a3340] text-[10px] font-semibold tracking-wider text-zinc-300">
                   HUD KAPALI
                 </span>
               )}
@@ -372,25 +386,25 @@ export function BaseHud({
           {!hideFlightHud && !minimalCorners && (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <span className={`px-1.5 py-0.5 rounded-[3px] border text-[11px] font-bold ${accentTagClass}`}>
+                <span className={`px-1.5 py-0.5 rounded-[2px] border text-[11px] font-bold ${accentTagClass}`}>
                   {modeTag}
                 </span>
-                <span className={`px-1.5 py-0.5 rounded-[3px] border border-white/25 bg-zinc-950/75 text-[11px] text-zinc-100 ${blurClass}`}>
+                <span className={`px-1.5 py-0.5 rounded-[2px] border border-[#28303a] bg-[#0b0e13]/85 text-[11px] text-zinc-100 ${blurClass}`}>
                   CAM {camLabel}
                 </span>
                 {telemetry.gamepadConnected && (
-                  <span className={`px-1.5 py-0.5 rounded-[3px] border border-white/25 bg-zinc-950/75 text-[11px] text-zinc-100 ${blurClass}`}>
+                  <span className={`px-1.5 py-0.5 rounded-[2px] border border-[#28303a] bg-[#0b0e13]/85 text-[11px] text-zinc-100 ${blurClass}`}>
                     GP
                   </span>
                 )}
                 {telemetry.headlightOn && (
-                  <span className={`px-1.5 py-0.5 rounded-[3px] border border-white/60 bg-zinc-950/80 text-[11px] font-bold ${blurClass}`}>
+                  <span className={`px-1.5 py-0.5 rounded-[2px] border border-[#d97706]/70 bg-[#0b0e13]/90 text-[11px] font-bold text-amber-200 ${blurClass}`}>
                     FAR
                   </span>
                 )}
               </div>
               {telemetry.mapName && (
-                <div className={`inline-block w-fit px-2 py-0.5 rounded bg-zinc-950/65 border border-white/15 text-[10px] tracking-[0.16em] uppercase text-zinc-100 ${blurClass}`}>
+                <div className={`inline-block w-fit px-2 py-0.5 rounded-[2px] bg-[#0b0e13]/80 border border-[#28303a] text-[10px] tracking-[0.16em] uppercase text-zinc-200 ${blurClass}`}>
                   {telemetry.mapName}
                 </div>
               )}
@@ -401,7 +415,7 @@ export function BaseHud({
         {/* Top-Center */}
         <div className="flex flex-col items-center gap-1.5">
           {!hideFlightHud && !minimalCorners && (
-            <div className={`px-2.5 py-0.5 rounded-md bg-zinc-950/65 border border-white/15 text-sm sm:text-base font-bold tracking-[0.16em] ${blurClass}`}>
+            <div className={`px-2.5 py-0.5 rounded-[2px] bg-[#0b0e13]/82 border border-[#28303a] text-sm sm:text-base font-bold tracking-[0.16em] tabular-nums ${blurClass}`}>
               {formatFlightTime(telemetry.flightTimeSec)}
             </div>
           )}
@@ -441,7 +455,7 @@ export function BaseHud({
         {/* Top-Right Compass */}
         <div className="text-right text-xs sm:text-sm tracking-widest min-w-[74px]">
           {!hideFlightHud && !hideTopRightCompass && (
-            <div className={`inline-block px-2.5 py-0.5 rounded-md bg-zinc-950/65 border border-white/15 font-semibold ${blurClass}`}>
+            <div className={`inline-block px-2.5 py-0.5 rounded-[2px] bg-[#0b0e13]/82 border border-[#28303a] font-semibold ${blurClass}`}>
               <span className="tabular-nums">{String(heading).padStart(3, '0')}°</span>{' '}
               <span className="text-zinc-200">{cardinal}</span>
             </div>
@@ -698,7 +712,7 @@ export function BaseHud({
       {isReplay ? (
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`pointer-events-auto relative mx-auto w-[min(880px,94vw)] rounded-xl bg-[#09090b]/88 border border-white/12 px-4 py-3 shadow-[0_20px_60px_rgba(0,0,0,0.85)] flex flex-col gap-2.5 text-xs ${blurClass}`}
+          className={`pointer-events-auto relative mx-auto w-[min(880px,94vw)] rounded-[3px] bg-[#0b0e13]/92 border border-[#28303a] px-4 py-3 shadow-[0_20px_60px_rgba(0,0,0,0.85)] flex flex-col gap-2.5 text-xs ${blurClass}`}
           style={{ textShadow: 'none' }}
         >
           {/* Row 1: Full-Width Dual-Handle IN/OUT Trim Timeline */}

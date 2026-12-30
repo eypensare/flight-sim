@@ -111,6 +111,7 @@ export class KamikazeManager {
 
   private active = false;
   private isSihaMode = false;
+  private mobileAssistEnabled = false;
   private targetCount = 0;
   private desiredActiveTargets = 4;
   private nextTargetId = 1;
@@ -402,6 +403,10 @@ export class KamikazeManager {
     const tex = new THREE.CanvasTexture(canvas);
     tex.needsUpdate = true;
     return tex;
+  }
+
+  public setMobileAssist(enabled: boolean): void {
+    this.mobileAssistEnabled = enabled;
   }
 
   public resetPrevDronePos(): void {
@@ -1495,7 +1500,8 @@ export class KamikazeManager {
       const cx = t.position.x;
       const cy = t.position.y + t.centerOffsetY;
       const cz = t.position.z;
-      const rSq = t.hitRadius * t.hitRadius;
+      const effectiveRadius = t.hitRadius * (this.mobileAssistEnabled ? 1.28 : 1.0);
+      const rSq = effectiveRadius * effectiveRadius;
 
       const distSq = segmentToSphereSq(
         this.prevDronePos.x,

@@ -29,10 +29,10 @@ export function ShortcutDock({
       style={{ textShadow: 'none' }}
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Upward-expanding tactical glassmorphism drawer */}
+      {/* Upward-expanding tactical matte drawer */}
       <div
         aria-hidden={!open}
-        className={`mb-2 w-[min(94vw,860px)] rounded-xl bg-zinc-950/86 backdrop-blur-2xl border border-white/15 shadow-[0_18px_50px_rgba(0,0,0,0.85)] p-3.5 sm:p-4 origin-bottom transition-all duration-250 ease-out ${
+        className={`mb-2 w-[min(94vw,860px)] rounded-[3px] bg-[#0c0f14]/95 border border-[#262e38] shadow-[0_18px_50px_rgba(0,0,0,0.88)] p-3.5 sm:p-4 origin-bottom transition-all duration-200 ease-out ${
           open
             ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
             : 'opacity-0 translate-y-3 scale-95 pointer-events-none'
@@ -42,7 +42,7 @@ export function ShortcutDock({
           {groups.map((group) => (
             <div key={group.title} className="min-w-0 space-y-2">
               <div
-                className={`font-mono text-[10px] font-bold tracking-[0.2em] uppercase border-b border-white/10 pb-1.5 ${group.accentClass}`}
+                className={`font-mono text-[10px] font-bold tracking-[0.2em] uppercase border-b border-[#222933] pb-1.5 ${group.accentClass}`}
               >
                 {group.title}
               </div>
@@ -66,7 +66,7 @@ export function ShortcutDock({
         </div>
       </div>
 
-      {/* Minimal bottom-center handle pill */}
+      {/* Minimal bottom-center tactical tab handle */}
       <button
         type="button"
         onClick={(e) => {
@@ -75,9 +75,9 @@ export function ShortcutDock({
         }}
         aria-expanded={open}
         aria-label="Kısayollar (H)"
-        className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-zinc-950/68 hover:bg-zinc-900/88 backdrop-blur-xl border border-white/15 hover:border-white/30 shadow-[0_4px_18px_rgba(0,0,0,0.65)] font-mono text-[10px] font-semibold tracking-[0.18em] uppercase text-zinc-300 hover:text-white transition-all duration-200 cursor-pointer"
+        className="pointer-events-auto inline-flex items-center gap-2 px-3 py-1 rounded-[2px] bg-[#0c0f14]/90 hover:bg-[#151b24] border border-[#28313c] hover:border-[#d97706]/70 shadow-[0_4px_18px_rgba(0,0,0,0.65)] font-mono text-[10px] font-semibold tracking-[0.18em] uppercase text-zinc-300 hover:text-white transition-colors duration-150 cursor-pointer"
       >
-        <span className="text-[11px] leading-none text-zinc-400">
+        <span className="text-[11px] leading-none text-[#e5951a]">
           {open ? '▾' : '▴'}
         </span>
         <span>KISAYOLLAR</span>

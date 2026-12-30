@@ -1,8 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Crosshair, Flame, Maximize, Minimize, Pause, Repeat, Target, ZoomIn } from 'lucide-react';
+import {
+  Camera,
+  Crosshair,
+  Eye,
+  Flame,
+  Lock,
+  Maximize,
+  Minimize,
+  Pause,
+  Repeat,
+  Target,
+  ZoomIn,
+} from 'lucide-react';
 import type { InputManager } from '../engine/InputManager';
 import type { GamePhase, TelemetryData } from '../engine/types';
-import { useIsTouchDevice } from './OrientationGuard';
+import { triggerHaptic, useIsTouchDevice } from './OrientationGuard';
 import { useFullscreen } from './useFullscreen';
 
 interface TouchControlsProps {
@@ -11,7 +23,7 @@ interface TouchControlsProps {
   phase: GamePhase;
 }
 
-const MAX_RADIUS = 30;
+const DEFAULT_MAX_RADIUS = 28;
 const THROTTLE_DRAG_SCALE = 1.55;
 
 function clamp(v: number, min: number, max: number): number {
@@ -27,6 +39,12 @@ function clampStickOffset(dx: number, dy: number, maxR: number): { x: number; y:
   return { x: dx * scale, y: dy * scale };
 }
 
+function measureStickRadius(el: HTMLElement | null): number {
+  if (!el) return DEFAULT_MAX_RADIUS;
+  const w = el.getBoundingClientRect().width;
+  return w > 10 ? w * 0.34 : DEFAULT_MAX_RADIUS;
+}
+
 export function TouchControls({
   inputManager,
   telemetry,
@@ -35,15 +53,21 @@ export function TouchControls({
   const isTouchDevice = useIsTouchDevice();
   const fullscreen = useFullscreen();
 
+  const leftStickRef = useRef<HTMLDivElement | null>(null);
   const leftPointerIdRef = useRef<number | null>(null);
-  const leftStartRef = useRef<{ x: number; y: number; baseThrottle: number }>({
+  const leftStartRef = useRef<{ x: number; y: number; baseThrottle: number; maxR: number }>({
     x: 0,
     y: 0,
     baseThrottle: 0.24,
+    maxR: DEFAULT_MAX_RADIUS,
   });
 
   const rightPointerIdRef = useRef<number | null>(null);
-  const rightStartRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const rightStartRef = useRef<{ x: number; y: number; maxR: number }>({
+    x: 0,
+    y: 0,
+    maxR: DEFAULT_MAX_RADIUS,
+  });
 
   const firePointerIdRef = useRef<number | null>(null);
 
@@ -71,6 +95,11 @@ export function TouchControls({
   const isArmedPlatform = isSihaMode || isJetMode;
   const isGimbal = telemetry.cameraMode === 'gimbal';
   const isGoPro = telemetry.cameraMode === 'gopro';
+  const flirEnabled = Boolean(telemetry.aircraft?.flirEnabled);
+  const lockState = telemetry.aircraft?.missileLockState ?? 'NONE';
+  const hasTargetLock =
+    lockState === 'LOCKED' ||
+    (isArmedPlatform && Boolean(telemetry.aircraft?.lockedTargetScreen?.visible));
   const hasMultipleWeapons = (telemetry.aircraft?.weapons?.length ?? 0) > 1;
 
   // Release all active touch pointers cleanly on hide, unmount, or window blur
@@ -88,8 +117,9 @@ export function TouchControls({
         inputManager.releaseTouchRightStick();
         inputManager.setTouchFire(false);
         const curThr = inputManager.getTargetThrottle();
+        const maxR = measureStickRadius(leftStickRef.current);
         setThrottleDisplay(curThr);
-        setLeftKnob(clampStickOffset(0, (0.5 - curThr) * 2 * MAX_RADIUS, MAX_RADIUS));
+        setLeftKnob(clampStickOffset(0, (0.5 - curThr) * 2 * maxR, maxR));
       }
     };
 
@@ -108,8 +138,9 @@ export function TouchControls({
   useEffect(() => {
     if (!inputManager || !isVisible || leftPointerIdRef.current !== null) return;
     const curThr = inputManager.getTargetThrottle();
+    const maxR = measureStickRadius(leftStickRef.current);
     setThrottleDisplay(curThr);
-    setLeftKnob(clampStickOffset(0, (0.5 - curThr) * 2 * MAX_RADIUS, MAX_RADIUS));
+    setLeftKnob(clampStickOffset(0, (0.5 - curThr) * 2 * maxR, maxR));
   }, [
     inputManager,
     isVisible,
@@ -124,7 +155,7 @@ export function TouchControls({
 
   const hoverThrottle = inputManager.getHoverThrottleValue();
   const showHoverNotch = !inputManager.isThrottleHoldActive();
-  const hoverOffsetY = clamp((0.5 - hoverThrottle) * 2 * MAX_RADIUS, -MAX_RADIUS, MAX_RADIUS);
+  const hoverPct = clamp(hoverThrottle * 100, 0, 100);
 
   // --- LEFT STICK: THROTTLE (relative, persistent) + YAW (spring-return) ---
   const handleLeftPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -136,31 +167,25 @@ export function TouchControls({
     } catch {
       // Ignore synthetic pointer events without capture support
     }
+    const maxR = measureStickRadius(e.currentTarget);
     const baseThrottle = inputManager.getTargetThrottle();
-    leftStartRef.current = { x: e.clientX, y: e.clientY, baseThrottle };
+    leftStartRef.current = { x: e.clientX, y: e.clientY, baseThrottle, maxR };
     inputManager.notifyUserGesture();
     setLeftActive(true);
     setThrottleDisplay(baseThrottle);
-    setLeftKnob(clampStickOffset(0, (0.5 - baseThrottle) * 2 * MAX_RADIUS, MAX_RADIUS));
+    setLeftKnob(clampStickOffset(0, (0.5 - baseThrottle) * 2 * maxR, maxR));
     inputManager.setTouchLeftStick(baseThrottle, 0, true);
   };
 
   const handleLeftPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerId !== leftPointerIdRef.current) return;
     e.stopPropagation();
+    const { maxR, baseThrottle } = leftStartRef.current;
     const dx = e.clientX - leftStartRef.current.x;
     const dy = e.clientY - leftStartRef.current.y;
-    const yaw = clamp(dx / MAX_RADIUS, -1, 1);
-    const nextThrottle = clamp(
-      leftStartRef.current.baseThrottle - dy / (MAX_RADIUS * THROTTLE_DRAG_SCALE),
-      0,
-      1
-    );
-    const knobPos = clampStickOffset(
-      yaw * MAX_RADIUS,
-      (0.5 - nextThrottle) * 2 * MAX_RADIUS,
-      MAX_RADIUS
-    );
+    const yaw = clamp(dx / maxR, -1, 1);
+    const nextThrottle = clamp(baseThrottle - dy / (maxR * THROTTLE_DRAG_SCALE), 0, 1);
+    const knobPos = clampStickOffset(yaw * maxR, (0.5 - nextThrottle) * 2 * maxR, maxR);
     setThrottleDisplay(nextThrottle);
     setLeftKnob(knobPos);
     inputManager.setTouchLeftStick(nextThrottle, yaw, true);
@@ -169,11 +194,12 @@ export function TouchControls({
   const handleLeftPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerId !== leftPointerIdRef.current) return;
     e.stopPropagation();
+    const { maxR } = leftStartRef.current;
     leftPointerIdRef.current = null;
     setLeftActive(false);
     const heldThrottle = inputManager.getTargetThrottle();
     setThrottleDisplay(heldThrottle);
-    setLeftKnob(clampStickOffset(0, (0.5 - heldThrottle) * 2 * MAX_RADIUS, MAX_RADIUS));
+    setLeftKnob(clampStickOffset(0, (0.5 - heldThrottle) * 2 * maxR, maxR));
     inputManager.releaseTouchLeftStick();
   };
 
@@ -187,7 +213,8 @@ export function TouchControls({
     } catch {
       // Ignore synthetic pointer events without capture support
     }
-    rightStartRef.current = { x: e.clientX, y: e.clientY };
+    const maxR = measureStickRadius(e.currentTarget);
+    rightStartRef.current = { x: e.clientX, y: e.clientY, maxR };
     inputManager.notifyUserGesture();
     setRightActive(true);
     setRightKnob({ x: 0, y: 0 });
@@ -197,11 +224,12 @@ export function TouchControls({
   const handleRightPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerId !== rightPointerIdRef.current) return;
     e.stopPropagation();
+    const { maxR } = rightStartRef.current;
     const dx = e.clientX - rightStartRef.current.x;
     const dy = e.clientY - rightStartRef.current.y;
-    const clamped = clampStickOffset(dx, dy, MAX_RADIUS);
-    const roll = clamp(clamped.x / MAX_RADIUS, -1, 1);
-    const pitchUp = clamp(-clamped.y / MAX_RADIUS, -1, 1);
+    const clamped = clampStickOffset(dx, dy, maxR);
+    const roll = clamp(clamped.x / maxR, -1, 1);
+    const pitchUp = clamp(-clamped.y / maxR, -1, 1);
     setRightKnob(clamped);
     inputManager.setTouchRightStick(pitchUp, roll, true);
   };
@@ -239,19 +267,22 @@ export function TouchControls({
 
   const topRightOffset =
     isJetMode || isGoPro
-      ? 'max(12px, calc(env(safe-area-inset-right, 0px) + 8px))'
-      : 'calc(max(12px, env(safe-area-inset-right, 0px)) + 78px)';
+      ? 'max(10px, calc(env(safe-area-inset-right, 0px) + 8px))'
+      : 'calc(max(10px, env(safe-area-inset-right, 0px)) + 84px)';
+
+  const lockLabel =
+    lockState === 'LOCKED' ? 'LOCKED' : lockState === 'ACQ' ? 'ACQ' : 'KİLİT';
 
   return (
     <div
       className="pointer-events-none fixed inset-0 z-30 select-none font-mono"
       style={{ textShadow: 'none' }}
     >
-      {/* TOP-RIGHT COMPACT SINGLE-ROW ACTION BAR */}
+      {/* TOP-RIGHT COMPACT UTILITY STRIP */}
       <div
         className="pointer-events-auto fixed flex flex-nowrap items-center gap-1"
         style={{
-          top: 'max(10px, calc(env(safe-area-inset-top, 0px) + 8px))',
+          top: 'max(8px, calc(env(safe-area-inset-top, 0px) + 6px))',
           right: topRightOffset,
         }}
         onClick={(e) => e.stopPropagation()}
@@ -262,45 +293,14 @@ export function TouchControls({
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
-            inputManager.triggerCameraCycle();
-          }}
-          className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-zinc-950/40 active:bg-white/20 border border-white/15 text-[9px] font-semibold tracking-wider text-zinc-200/90 uppercase touch-none"
-        >
-          <Camera className="w-3 h-3" />
-          <span>CAM</span>
-        </button>
-
-        <button
-          type="button"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
+            triggerHaptic(10);
             inputManager.triggerZoomCycle();
           }}
-          className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-zinc-950/40 active:bg-white/20 border border-white/15 text-[9px] font-semibold tracking-wider text-zinc-200/90 uppercase touch-none"
+          className="inline-flex items-center gap-1 h-7 px-2 rounded-[2px] bg-[#0b0e13]/72 active:bg-[#1e2631] border border-[#2d3643] text-[9px] font-semibold tracking-wider text-zinc-200 uppercase touch-none"
         >
           <ZoomIn className="w-3 h-3" />
           <span>ZM</span>
         </button>
-
-        {isSihaMode && (
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              inputManager.triggerGimbalToggle();
-            }}
-            className={`inline-flex items-center gap-1 h-7 px-2 rounded-md border text-[9px] font-semibold tracking-wider uppercase touch-none transition-colors ${
-              isGimbal
-                ? 'bg-emerald-500/35 border-emerald-300/75 text-emerald-100'
-                : 'bg-zinc-950/40 active:bg-emerald-500/25 border-white/15 text-zinc-200/90'
-            }`}
-          >
-            <Crosshair className="w-3 h-3" />
-            <span>GMB</span>
-          </button>
-        )}
 
         {fullscreen.canShowButton && (
           <button
@@ -312,10 +312,10 @@ export function TouchControls({
               inputManager.notifyUserGesture();
               fullscreen.toggle();
             }}
-            className={`inline-flex items-center justify-center w-7 h-7 rounded-md border touch-none transition-colors ${
+            className={`inline-flex items-center justify-center w-7 h-7 rounded-[2px] border touch-none transition-colors ${
               fullscreen.isFullscreen
-                ? 'bg-sky-500/30 border-sky-300/70 text-sky-100'
-                : 'bg-zinc-950/40 active:bg-white/20 border-white/15 text-zinc-200/90'
+                ? 'bg-[#d97706]/25 border-[#e5951a] text-amber-200'
+                : 'bg-[#0b0e13]/72 active:bg-[#1e2631] border-[#2d3643] text-zinc-200'
             }`}
           >
             {fullscreen.isFullscreen ? (
@@ -332,130 +332,222 @@ export function TouchControls({
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
+            triggerHaptic(10);
             inputManager.triggerPause();
           }}
-          className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-zinc-950/40 active:bg-white/20 border border-white/15 text-zinc-200/90 touch-none"
+          className="inline-flex items-center justify-center w-7 h-7 rounded-[2px] bg-[#0b0e13]/72 active:bg-[#1e2631] border border-[#2d3643] text-zinc-200 touch-none"
         >
           <Pause className="w-3 h-3" />
         </button>
       </div>
 
-      {/* BOTTOM-RIGHT EDGE WEAPON / FIRE ROW (above right stick, keeps center clear) */}
+      {/* LEFT THUMB CLUSTER (CAM / FLIR / GMB) ABOVE LEFT STICK */}
       <div
-        className="pointer-events-auto fixed flex items-center gap-1.5"
+        className="pointer-events-auto fixed flex flex-wrap items-center gap-1.5"
         style={{
-          bottom: 'calc(max(12px, env(safe-area-inset-bottom, 0px)) + 98px)',
-          right: 'max(14px, calc(env(safe-area-inset-right, 0px) + 10px))',
+          left: 'max(12px, calc(env(safe-area-inset-left, 0px) + 10px))',
+          bottom: 'calc(max(10px, env(safe-area-inset-bottom, 0px)) + var(--joy-size) + 12px)',
         }}
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
       >
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            triggerHaptic(10);
+            inputManager.triggerCameraCycle();
+          }}
+          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-[2px] bg-[#0b0e13]/72 active:bg-[#1f2732] border border-[#2d3643] text-[10px] font-semibold tracking-wider text-zinc-200 uppercase touch-none"
+        >
+          <Camera className="w-3.5 h-3.5" />
+          <span>CAM</span>
+        </button>
+
         {isArmedPlatform && (
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              inputManager.triggerFlare();
+              triggerHaptic(12);
+              inputManager.triggerFlirToggle();
             }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-950/45 active:bg-amber-500/45 border border-amber-300/45 text-[9px] font-semibold tracking-wider text-amber-200/95 uppercase touch-none"
+            className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-[2px] border text-[10px] font-semibold tracking-wider uppercase touch-none transition-colors ${
+              flirEnabled
+                ? 'bg-[#e5e7eb]/20 border-zinc-200 text-white'
+                : 'bg-[#0b0e13]/72 active:bg-[#1f2732] border-[#2d3643] text-zinc-200'
+            }`}
           >
-            <Flame className="w-3 h-3" />
-            <span>FLR</span>
+            <Eye className="w-3.5 h-3.5" />
+            <span>FLIR</span>
           </button>
         )}
 
-        {isArmedPlatform && hasMultipleWeapons && (
+        {isSihaMode && (
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              inputManager.triggerWeaponCycle();
+              triggerHaptic(12);
+              inputManager.triggerGimbalToggle();
             }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-950/40 active:bg-white/20 border border-white/20 text-[9px] font-semibold tracking-wider text-zinc-200/90 uppercase touch-none"
+            className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-[2px] border text-[10px] font-semibold tracking-wider uppercase touch-none transition-colors ${
+              isGimbal
+                ? 'bg-emerald-500/25 border-emerald-400/80 text-emerald-200'
+                : 'bg-[#0b0e13]/72 active:bg-emerald-500/20 border-[#2d3643] text-zinc-200'
+            }`}
           >
-            <Repeat className="w-3 h-3" />
-            <span>SİLAH</span>
+            <Crosshair className="w-3.5 h-3.5" />
+            <span>GMB</span>
           </button>
         )}
-
-        <button
-          type="button"
-          onPointerDown={handleFirePointerDown}
-          onPointerUp={handleFirePointerEnd}
-          onPointerCancel={handleFirePointerEnd}
-          onLostPointerCapture={handleFirePointerEnd}
-          onClick={(e) => e.stopPropagation()}
-          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border font-bold text-[10px] tracking-[0.14em] uppercase touch-none transition-all ${
-            isArmedPlatform
-              ? fireActive
-                ? 'bg-amber-500/65 border-red-200 text-white scale-95 shadow-[0_0_16px_rgba(245,158,11,0.55)]'
-                : 'bg-zinc-950/45 border-amber-400/55 text-amber-200/90'
-              : fireActive
-                ? 'bg-white/15 border-white/25 text-zinc-200 scale-95 opacity-60'
-                : 'bg-zinc-950/25 border-white/10 text-zinc-500 opacity-45'
-          }`}
-        >
-          <Target className="w-3.5 h-3.5" />
-          <span>ATEŞ</span>
-        </button>
       </div>
 
-      {/* BOTTOM-LEFT MINIMAL VIRTUAL JOYSTICK: GAZ (persistent) + YAW */}
+      {/* RIGHT THUMB COMBAT CLUSTER (FLR / WEAPON + LOCK + FIRE) ABOVE RIGHT STICK */}
+      <div
+        className="pointer-events-auto fixed flex flex-col items-end gap-1.5"
+        style={{
+          right: 'max(12px, calc(env(safe-area-inset-right, 0px) + 10px))',
+          bottom: 'calc(max(10px, env(safe-area-inset-bottom, 0px)) + var(--joy-size) + 12px)',
+        }}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        {isArmedPlatform && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                triggerHaptic(12);
+                inputManager.triggerFlare();
+              }}
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-[2px] bg-[#0b0e13]/72 active:bg-[#d97706]/35 border border-[#d97706]/50 text-[9px] font-semibold tracking-wider text-amber-200 uppercase touch-none"
+            >
+              <Flame className="w-3 h-3" />
+              <span>FLR</span>
+            </button>
+
+            {hasMultipleWeapons && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerHaptic(10);
+                  inputManager.triggerWeaponCycle();
+                }}
+                className="inline-flex items-center gap-1 h-7 px-2 rounded-[2px] bg-[#0b0e13]/72 active:bg-[#1f2732] border border-[#2d3643] text-[9px] font-semibold tracking-wider text-zinc-200 uppercase touch-none"
+              >
+                <Repeat className="w-3 h-3" />
+                <span>SİLAH</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center gap-1.5">
+          {isArmedPlatform && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                inputManager.triggerTargetLock();
+              }}
+              className={`inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-[3px] border text-[10px] font-bold tracking-[0.12em] uppercase touch-none transition-colors ${
+                hasTargetLock
+                  ? 'bg-[#d97706]/35 border-[#f59e0b] text-amber-100'
+                  : lockState === 'ACQ'
+                    ? 'bg-[#d97706]/20 border-[#d97706]/80 text-amber-200 animate-pulse'
+                    : 'bg-[#0b0e13]/75 active:bg-[#1f2732] border-[#334155] text-zinc-200'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{lockLabel}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onPointerDown={handleFirePointerDown}
+            onPointerUp={handleFirePointerEnd}
+            onPointerCancel={handleFirePointerEnd}
+            onLostPointerCapture={handleFirePointerEnd}
+            onClick={(e) => e.stopPropagation()}
+            className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-[3px] border font-bold text-[10px] tracking-[0.14em] uppercase touch-none transition-colors ${
+              isArmedPlatform
+                ? fireActive
+                  ? 'bg-[#dc2626]/70 border-red-300 text-white'
+                  : 'bg-[#0b0e13]/78 border-[#d97706]/80 text-amber-200'
+                : fireActive
+                  ? 'bg-white/15 border-white/25 text-zinc-200 opacity-65'
+                  : 'bg-[#0b0e13]/40 border-[#262e38] text-zinc-500 opacity-50'
+            }`}
+          >
+            <Target className="w-3.5 h-3.5" />
+            <span>ATEŞ</span>
+          </button>
+        </div>
+      </div>
+
+      {/* BOTTOM-LEFT VIRTUAL JOYSTICK: GAZ (persistent) + YAW */}
       <div
         className="pointer-events-auto fixed"
         style={{
-          left: 'max(14px, calc(env(safe-area-inset-left, 0px) + 10px))',
-          bottom: 'max(12px, calc(env(safe-area-inset-bottom, 0px) + 8px))',
+          left: 'max(12px, calc(env(safe-area-inset-left, 0px) + 10px))',
+          bottom: 'max(10px, calc(env(safe-area-inset-bottom, 0px) + 8px))',
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
+          ref={leftStickRef}
           onPointerDown={handleLeftPointerDown}
           onPointerMove={handleLeftPointerMove}
           onPointerUp={handleLeftPointerEnd}
           onPointerCancel={handleLeftPointerEnd}
           onLostPointerCapture={handleLeftPointerEnd}
-          className={`relative w-[84px] h-[84px] sm:w-[92px] sm:h-[92px] rounded-full border transition-colors touch-none ${
-            leftActive ? 'border-sky-300/50 bg-zinc-900/35' : 'border-white/15 bg-zinc-950/25'
+          style={{ width: 'var(--joy-size)', height: 'var(--joy-size)' }}
+          className={`relative rounded-full border transition-colors touch-none ${
+            leftActive ? 'border-[#d97706]/80 bg-[#0d1218]/65' : 'border-white/20 bg-[#0b0e13]/52'
           }`}
         >
-          {/* Vertical throttle track */}
-          <div className="pointer-events-none absolute left-1/2 top-2.5 bottom-2.5 w-px -translate-x-1/2 bg-white/10" />
-          {/* Horizontal yaw center line */}
-          <div className="pointer-events-none absolute top-1/2 left-2.5 right-2.5 h-px -translate-y-1/2 bg-white/10" />
-          {/* Hover throttle reference notch (FPV / Kamikaze) */}
+          <div className="pointer-events-none absolute left-1/2 top-2.5 bottom-2.5 w-px -translate-x-1/2 bg-white/12" />
+          <div className="pointer-events-none absolute top-1/2 left-2.5 right-2.5 h-px -translate-y-1/2 bg-white/12" />
           {showHoverNotch && (
             <div
-              className="pointer-events-none absolute left-1/2 w-4 h-0.5 -translate-x-1/2 -translate-y-1/2 bg-sky-300/50 rounded-full"
-              style={{ top: `calc(50% + ${hoverOffsetY}px)` }}
+              className="pointer-events-none absolute left-1/2 w-4 h-0.5 -translate-x-1/2 translate-y-1/2 bg-[#e5951a]/70"
+              style={{ bottom: `${hoverPct}%` }}
             />
           )}
-          {/* Subtle inner throttle readout */}
-          <span className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 text-[8px] tracking-widest text-white/35 tabular-nums">
+          <span className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 text-[8px] tracking-widest text-zinc-300/65 tabular-nums">
             {Math.round(throttleDisplay * 100)}%
           </span>
-          {/* Knob */}
           <div
-            className={`pointer-events-none absolute left-1/2 top-1/2 w-8 h-8 rounded-full border transition-colors ${
+            className={`pointer-events-none absolute left-1/2 top-1/2 rounded-full border transition-colors ${
               leftActive
-                ? 'bg-white/28 border-sky-200/75'
+                ? 'bg-[#d97706]/35 border-[#f59e0b]'
                 : 'bg-white/15 border-white/35'
             }`}
             style={{
+              width: 'var(--joy-knob)',
+              height: 'var(--joy-knob)',
               transform: `translate(calc(-50% + ${leftKnob.x}px), calc(-50% + ${leftKnob.y}px))`,
             }}
           />
         </div>
       </div>
 
-      {/* BOTTOM-RIGHT MINIMAL VIRTUAL JOYSTICK: PITCH + ROLL / GIMBAL */}
+      {/* BOTTOM-RIGHT VIRTUAL JOYSTICK: PITCH + ROLL / GIMBAL */}
       <div
         className="pointer-events-auto fixed"
         style={{
-          right: 'max(14px, calc(env(safe-area-inset-right, 0px) + 10px))',
-          bottom: 'max(12px, calc(env(safe-area-inset-bottom, 0px) + 8px))',
+          right: 'max(12px, calc(env(safe-area-inset-right, 0px) + 10px))',
+          bottom: 'max(10px, calc(env(safe-area-inset-bottom, 0px) + 8px))',
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -465,34 +557,37 @@ export function TouchControls({
           onPointerUp={handleRightPointerEnd}
           onPointerCancel={handleRightPointerEnd}
           onLostPointerCapture={handleRightPointerEnd}
-          className={`relative w-[84px] h-[84px] sm:w-[92px] sm:h-[92px] rounded-full border transition-colors touch-none ${
+          style={{ width: 'var(--joy-size)', height: 'var(--joy-size)' }}
+          className={`relative rounded-full border transition-colors touch-none ${
             rightActive
               ? isGimbal
-                ? 'border-emerald-300/60 bg-emerald-950/35'
-                : 'border-sky-300/50 bg-zinc-900/35'
+                ? 'border-emerald-400/80 bg-emerald-950/50'
+                : 'border-[#d97706]/80 bg-[#0d1218]/65'
               : isGimbal
-                ? 'border-emerald-300/30 bg-zinc-950/25'
-                : 'border-white/15 bg-zinc-950/25'
+                ? 'border-emerald-400/40 bg-[#0b0e13]/52'
+                : 'border-white/20 bg-[#0b0e13]/52'
           }`}
         >
-          <div className="pointer-events-none absolute left-1/2 top-2.5 bottom-2.5 w-px -translate-x-1/2 bg-white/10" />
-          <div className="pointer-events-none absolute top-1/2 left-2.5 right-2.5 h-px -translate-y-1/2 bg-white/10" />
+          <div className="pointer-events-none absolute left-1/2 top-2.5 bottom-2.5 w-px -translate-x-1/2 bg-white/12" />
+          <div className="pointer-events-none absolute top-1/2 left-2.5 right-2.5 h-px -translate-y-1/2 bg-white/12" />
           <span
             className={`pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 text-[8px] tracking-widest ${
-              isGimbal ? 'text-emerald-200/45' : 'text-white/35'
+              isGimbal ? 'text-emerald-200/65' : 'text-zinc-300/65'
             }`}
           >
             {isGimbal ? 'GMB' : 'P·R'}
           </span>
           <div
-            className={`pointer-events-none absolute left-1/2 top-1/2 w-8 h-8 rounded-full border transition-colors ${
+            className={`pointer-events-none absolute left-1/2 top-1/2 rounded-full border transition-colors ${
               rightActive
                 ? isGimbal
-                  ? 'bg-emerald-300/30 border-emerald-200/80'
-                  : 'bg-white/28 border-sky-200/75'
+                  ? 'bg-emerald-400/30 border-emerald-300'
+                  : 'bg-[#d97706]/35 border-[#f59e0b]'
                 : 'bg-white/15 border-white/35'
             }`}
             style={{
+              width: 'var(--joy-knob)',
+              height: 'var(--joy-knob)',
               transform: `translate(calc(-50% + ${rightKnob.x}px), calc(-50% + ${rightKnob.y}px))`,
             }}
           />

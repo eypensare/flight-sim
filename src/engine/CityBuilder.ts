@@ -335,13 +335,17 @@ export function createMapAtmosphere(
         vec3 horizonBase = mix(uAntiHorizon, uWarmHorizon, sunAzimuth * 0.85 + 0.15);
         horizonBase = mix(horizonBase, uGoldenHorizon, pow(sunAzimuth, 3.0) * 0.65);
 
-        float tHorizon = smoothstep(0.0, 0.24, max(elev, 0.0));
+        float rayleighDepth = 1.0 - exp(-max(elev, 0.0) * 3.4);
+        float tHorizon = mix(smoothstep(0.0, 0.24, max(elev, 0.0)), rayleighDepth, 0.35);
         float tZenith = smoothstep(0.16, 0.78, max(elev, 0.0));
 
         vec3 sky = mix(horizonBase, uMid, tHorizon);
         sky = mix(sky, uZenith, tZenith);
 
-        float halo = (pow(sunDot, 10.0) * 0.45 + pow(sunDot, 64.0) * 0.75) * uSunHaloStrength;
+        float mieG = 0.76;
+        float mieDenom = max(0.04, pow(1.0 + mieG * mieG - 2.0 * mieG * sunDot, 1.5));
+        float miePhase = ((1.0 - mieG * mieG) / (12.566 * mieDenom)) * 0.22 * uSunHaloStrength;
+        float halo = (pow(sunDot, 10.0) * 0.42 + pow(sunDot, 64.0) * 0.72 + miePhase) * uSunHaloStrength;
         sky += uGoldenHorizon * halo * smoothstep(-0.08, 0.04, elev);
 
         if (uSunDiscScale > 0.01) {
@@ -357,6 +361,10 @@ export function createMapAtmosphere(
           float cloudBand = smoothstep(0.01, 0.10, elev) * (1.0 - smoothstep(0.28, 0.65, elev));
           vec3 cloudCol = mix(uMid * 1.15, uCloudTint, 0.65 + pow(sunDot, 2.0) * 0.35);
           sky = mix(sky, cloudCol, cloud * cloudBand * uCloudOpacity);
+
+          float cirrus = smoothstep(0.62, 0.88, noise(vec2(cloudUv.x * 5.4, cloudUv.y * 1.35) + 31.4));
+          float cirrusBand = smoothstep(0.08, 0.26, elev) * (1.0 - smoothstep(0.45, 0.82, elev));
+          sky = mix(sky, cloudCol, cirrus * cirrusBand * uCloudOpacity * 0.32);
         }
 
         if (elev > 0.14 && uStarVisibility > 0.01) {

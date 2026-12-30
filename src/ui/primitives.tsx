@@ -78,7 +78,7 @@ export const KEY_REFERENCE: Array<{ keys: string; label: string }> = [
   { keys: 'M', label: 'Uçuş modu (ACRO / ANGLE)' },
   { keys: 'L', label: 'Işık modu / SİHA Loiter' },
   { keys: 'F', label: 'Far' },
-  { keys: 'T', label: 'Spawn kaydet / FLIR' },
+  { keys: 'T', label: 'EO/FLIR Termal (Jet/SİHA) · Spawn Kaydet' },
   { keys: 'R', label: 'Yeniden başlat' },
   { keys: 'H', label: 'Kısayol dock\'u aç / kapat' },
   { keys: 'Esc', label: 'Duraklat / Devam' },
@@ -96,7 +96,9 @@ export const GAMEPAD_REFERENCE: Array<{ keys: string; label: string }> = [
 /* ------------------------------------------------------------------ */
 
 export const GLASS_PANEL =
-  'bg-zinc-950/75 backdrop-blur-xl border border-white/10 shadow-2xl';
+  'bg-[#0c0f14]/94 border border-[#262e38] shadow-[0_18px_48px_rgba(0,0,0,0.85)]';
+
+export const TACTICAL_PANEL = GLASS_PANEL;
 
 export function Kbd({
   children,
@@ -104,7 +106,7 @@ export function Kbd({
   children: React.ReactNode;
 }): React.ReactElement {
   return (
-    <kbd className="inline-flex items-center px-1.5 py-0.5 rounded border border-white/15 bg-white/[0.06] font-mono text-[10px] leading-none text-zinc-200">
+    <kbd className="inline-flex items-center px-1.5 py-0.5 rounded-[2px] border border-[#303946] bg-[#161b24] font-mono text-[10px] leading-none text-zinc-200 tabular-nums">
       {children}
     </kbd>
   );
@@ -119,8 +121,9 @@ export function SectionLabel({
 }): React.ReactElement {
   return (
     <div className="flex items-center justify-between gap-2">
-      <span className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-400">
-        {children}
+      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-300">
+        <span className="w-1 h-2.5 bg-[#e5951a] shrink-0" />
+        <span>{children}</span>
       </span>
       {right}
     </div>
@@ -142,7 +145,7 @@ export function Segmented<T extends string>({
 }: SegmentedProps<T>): React.ReactElement {
   return (
     <div
-      className="grid gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/10"
+      className="grid gap-1 p-0.5 rounded-[2px] bg-[#080a0e] border border-[#242c36]"
       style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
     >
       {options.map((opt) => {
@@ -154,10 +157,10 @@ export function Segmented<T extends string>({
             onClick={() => onChange(opt.id)}
             className={`${
               size === 'sm' ? 'py-1.5 text-[11px]' : 'py-2 text-xs'
-            } px-2.5 rounded-lg font-medium transition-all duration-200 cursor-pointer truncate ${
+            } px-2.5 rounded-[2px] border font-medium transition-colors duration-150 cursor-pointer truncate ${
               active
-                ? 'bg-white text-zinc-950 shadow-sm'
-                : 'text-zinc-400 hover:text-white hover:bg-white/[0.07]'
+                ? 'bg-[#1a222d] border-[#d97706]/85 text-white'
+                : 'border-transparent text-zinc-400 hover:text-zinc-100 hover:bg-[#131820]'
             }`}
           >
             {opt.label}
@@ -202,7 +205,7 @@ export function SliderRow({
         step={step}
         value={value}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="w-full accent-white h-1 bg-white/15 rounded-full cursor-pointer"
+        className="w-full accent-[#e5951a] h-1 bg-[#222933] rounded-[1px] cursor-pointer"
       />
     </div>
   );
@@ -225,13 +228,15 @@ export function ToggleRow({
         role="switch"
         aria-checked={checked}
         onClick={onToggle}
-        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer ${
-          checked ? 'bg-white border-white' : 'bg-white/5 border-white/15'
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-[2px] border transition-colors duration-150 cursor-pointer ${
+          checked
+            ? 'bg-[#d97706]/25 border-[#e5951a]'
+            : 'bg-[#0b0e13] border-[#2a3340]'
         }`}
       >
         <span
-          className={`inline-block h-3.5 w-3.5 rounded-full transition-transform duration-200 ${
-            checked ? 'translate-x-4 bg-zinc-950' : 'translate-x-0.5 bg-zinc-400'
+          className={`inline-block h-3.5 w-3.5 rounded-[1px] transition-transform duration-150 ${
+            checked ? 'translate-x-4 bg-[#f59e0b]' : 'translate-x-0.5 bg-zinc-500'
           }`}
         />
       </button>
@@ -264,19 +269,19 @@ export function DroneProfilePicker({
             key={p.id}
             type="button"
             onClick={() => onChange(p.id)}
-            className={`text-left rounded-xl border transition-all duration-200 cursor-pointer ${
+            className={`text-left rounded-[2px] border transition-colors duration-150 cursor-pointer ${
               layout === 'card' ? 'p-2.5' : 'px-3 py-2'
             } ${
               active
-                ? 'bg-white border-white text-zinc-950 shadow-sm'
-                : 'bg-white/[0.03] border-white/10 text-zinc-200 hover:bg-white/[0.08] hover:border-white/25'
+                ? 'bg-[#181f29] border-[#d97706]/85 text-white'
+                : 'bg-[#0e1218] border-[#242c36] text-zinc-300 hover:bg-[#141a22] hover:border-[#364152]'
             }`}
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold">{p.title}</span>
               <span
-                className={`font-mono text-[10px] ${
-                  active ? 'text-zinc-600' : 'text-zinc-500'
+                className={`font-mono text-[10px] tabular-nums ${
+                  active ? 'text-amber-300' : 'text-zinc-500'
                 }`}
               >
                 {p.spec}
@@ -284,7 +289,7 @@ export function DroneProfilePicker({
             </div>
             <div
               className={`mt-0.5 text-[11px] ${
-                active ? 'text-zinc-700' : 'text-zinc-400'
+                active ? 'text-zinc-300' : 'text-zinc-400'
               }`}
             >
               {p.trait}
@@ -312,18 +317,22 @@ export function FlightModeSwitch({
             key={m.id}
             type="button"
             onClick={() => onChange(m.id)}
-            className={`rounded-xl border px-3 py-2 text-left transition-all duration-200 cursor-pointer ${
+            className={`rounded-[2px] border px-3 py-2 text-left transition-colors duration-150 cursor-pointer ${
               active
-                ? 'bg-white border-white text-zinc-950 shadow-sm'
-                : 'bg-white/[0.03] border-white/10 text-zinc-200 hover:bg-white/[0.08] hover:border-white/25'
+                ? 'bg-[#181f29] border-[#d97706]/85 text-white'
+                : 'bg-[#0e1218] border-[#242c36] text-zinc-300 hover:bg-[#141a22] hover:border-[#364152]'
             }`}
           >
-            <div className="font-mono text-xs font-semibold tracking-wider">
+            <div
+              className={`font-mono text-xs font-semibold tracking-wider ${
+                active ? 'text-amber-300' : 'text-zinc-200'
+              }`}
+            >
               {m.title}
             </div>
             <div
               className={`text-[11px] ${
-                active ? 'text-zinc-700' : 'text-zinc-400'
+                active ? 'text-zinc-300' : 'text-zinc-400'
               }`}
             >
               {m.note}

@@ -28,6 +28,8 @@ import {
   resolveSupportedMp4Preset,
 } from './ReplayMp4Exporter';
 import { renderHudToCanvas } from './ReplayHudRenderer';
+import { TacticalPostShader } from './TacticalShaders';
+import { detectTouchDevice, triggerHaptic } from '../ui/OrientationGuard';
 import {
   AIRCRAFT_CATALOG,
   buildReplayExportPreset,
@@ -131,55 +133,6 @@ function isSameMapSource(a: MapSource | null, b: MapSource | null): boolean {
   return false;
 }
 
-/**
- * Lightweight FPV GoPro / analog camera barrel lens distortion + subtle optical vignette shader.
- */
-const FpvLensShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    uDistortion: { value: 0.085 },
-    uVignette: { value: 0.28 },
-    uFlir: { value: 0.0 },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float uDistortion;
-    uniform float uVignette;
-    uniform float uFlir;
-    varying vec2 vUv;
-
-    void main() {
-      vec2 centered = vUv * 2.0 - 1.0;
-      float r2 = dot(centered, centered);
-      vec2 warped = centered * (1.0 + uDistortion * r2);
-      vec2 uv = (warped / (1.0 + uDistortion * 1.15)) * 0.5 + 0.5;
-
-      vec4 color = texture2D(tDiffuse, clamp(uv, 0.001, 0.999));
-
-      if (uFlir > 0.5) {
-        float lum = dot(color.rgb, vec3(0.299, 0.587, 0.114));
-        // White-hot tactical thermal curve with boosted contrast
-        float hot = smoothstep(0.06, 0.88, lum);
-        hot = pow(hot, 0.85);
-        float scan = 0.96 + 0.04 * sin(vUv.y * 920.0);
-        color.rgb = vec3(hot * 0.96, hot * 1.0, hot * 0.98) * scan;
-      }
-
-      float vig = smoothstep(1.38, 0.42, length(centered));
-      color.rgb *= mix(1.0 - uVignette, 1.0, vig);
-
-      gl_FragColor = color;
-    }
-  `,
-};
-
 export class FpvEngine {
   private container: HTMLElement;
   private settings: GameSettings;
@@ -272,6 +225,11 @@ export class FpvEngine {
   private freeLookPitchRad = 0;
   private opticalZoomLevel = 0;
   private tmpSihaTargetPos = new THREE.Vector3();
+  private combatFeedback = { fireSeq: 0, hitSeq: 0, killSeq: 0, lockSeq: 0 };
+  private lastFireFeedbackTime = 0;
+  private shaderTime = 0;
+  private gLocStrain = 0;
+  private heatHazeLevel = 0;
 
   // Dynamic camera feel state
   private cameraShake = 0;
@@ -437,7 +395,8 @@ export class FpvEngine {
     );
     composer.addPass(bloomPass);
 
-    const lensPass = new ShaderPass(FpvLensShader);
+    const lensPass = new ShaderPass(TacticalPostShader);
+    lensPass.uniforms.uTexelSize.value.set(1 / Math.max(1, width), 1 / Math.max(1, height));
     composer.addPass(lensPass);
 
     const outputPass = new OutputPass();
@@ -647,10 +606,15 @@ export class FpvEngine {
       onToggleFlir: () => {
         if (
           this.phase === 'playing' &&
-          (this.mode === 'siha' || this.aircraftId === 'mq9_reaper') &&
+          (this.mode === 'siha' || this.isFixedWingActive) &&
           !this.replay.isActive()
         ) {
           this.toggleFlir();
+        }
+      },
+      onLockTarget: () => {
+        if (this.phase === 'playing' && !this.replay.isActive()) {
+          this.lockAircraftTarget();
         }
       },
       onToggleLoiter: () => {
@@ -733,6 +697,7 @@ export class FpvEngine {
 
     window.addEventListener('resize', this.boundResize);
 
+    this.syncMobileCombatAssist();
     this.initialized = true;
     this.lastFrameTime = performance.now();
     this.emitTelemetryNow();
@@ -837,6 +802,10 @@ export class FpvEngine {
     this.freeLookYawRad = 0;
     this.freeLookPitchRad = 0;
     this.opticalZoomLevel = 0;
+    this.combatFeedback = { fireSeq: 0, hitSeq: 0, killSeq: 0, lockSeq: 0 };
+    this.lastFireFeedbackTime = 0;
+    this.gLocStrain = 0;
+    this.heatHazeLevel = 0;
     this.kamikazeHitPending = false;
     this.kamikazeHitDelayTimer = 0;
     this.kamikazeRespawnCamTimer = 0;
@@ -988,6 +957,7 @@ export class FpvEngine {
     }
 
     this.applyModePhysics(mode);
+    this.syncMobileCombatAssist();
 
     const hasGroundTargets =
       mode === 'kamikaze' || mode === 'siha' || mode === 'jet' || this.isFixedWingActive;
@@ -1139,6 +1109,10 @@ export class FpvEngine {
     this.freeLookYawRad = 0;
     this.freeLookPitchRad = 0;
     this.opticalZoomLevel = 0;
+    this.combatFeedback = { fireSeq: 0, hitSeq: 0, killSeq: 0, lockSeq: 0 };
+    this.lastFireFeedbackTime = 0;
+    this.gLocStrain = 0;
+    this.heatHazeLevel = 0;
     this.updateLensPassForCamera();
     this.updateCockpitMeshVisibility();
 
@@ -1183,6 +1157,47 @@ export class FpvEngine {
     return this.flirEnabled;
   }
 
+  public lockAircraftTarget(): void {
+    if (this.phase !== 'playing' || this.replay.isActive()) return;
+    if (this.cameraMode === 'gimbal' && (this.mode === 'siha' || this.aircraftId === 'mq9_reaper')) {
+      this.laserEnabled = true;
+      this.combatFeedback.lockSeq += 1;
+      triggerHaptic(15);
+      this.statusBanner = 'LAZER HEDEF KİLİDİ AKTİF';
+      this.statusBannerTimer = 1.5;
+      this.emitTelemetryNow();
+      return;
+    }
+    if (!this.isFixedWingActive) return;
+    const pose = this.physics.getDronePose();
+    const res = this.ballistics.cycleOrAcquireTargetLock(pose.position, pose.quaternion);
+    if (res.locked) {
+      this.combatFeedback.lockSeq += 1;
+      triggerHaptic(15);
+      this.statusBanner = res.switchedWeaponLabel
+        ? `KİLİT: ${res.distanceM ?? 0}M · ${res.switchedWeaponLabel.toUpperCase()}`
+        : `HEDEF KİLİTLENDİ · ${res.distanceM ?? 0}M`;
+    } else {
+      this.statusBanner = 'MENZİLDE HEDEF YOK';
+    }
+    this.statusBannerTimer = 1.5;
+    this.emitTelemetryNow();
+  }
+
+  private syncMobileCombatAssist(): void {
+    const isMobile = detectTouchDevice();
+    this.ballistics.setMobileAssist(isMobile);
+    this.kamikaze.setMobileAssist(isMobile);
+  }
+
+  private recordFireFeedback(): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - this.lastFireFeedbackTime < 90) return;
+    this.lastFireFeedbackTime = now;
+    this.combatFeedback.fireSeq += 1;
+    triggerHaptic(15);
+  }
+
   public toggleLaser(): boolean {
     this.laserEnabled = !this.laserEnabled;
     this.statusBanner = this.laserEnabled ? 'LAZER: AKTİF' : 'LAZER: KAPALI';
@@ -1220,6 +1235,7 @@ export class FpvEngine {
       continuousGunOnly
     );
     if (firedList.length > 0) {
+      this.recordFireFeedback();
       for (const fired of firedList) {
         this.replay.recordProjectileFire(
           fired.spec.id,
@@ -1258,6 +1274,7 @@ export class FpvEngine {
     const pose = this.physics.getDronePose();
     const drop = this.kamikaze.dropBomb(pose.position, pose.linvel);
     if (drop) {
+      this.recordFireFeedback();
       this.replay.recordBombDrop(drop.x, drop.y, drop.z, drop.vx, drop.vy, drop.vz);
       this.audio.playWeaponSound('bomb_release', 0.55);
       this.statusBanner = 'MÜHİMMAT BIRAKILDI';
@@ -2493,26 +2510,70 @@ export class FpvEngine {
     }
   }
 
+  private syncPostShaderUniforms(): void {
+    if (!this.lensPass) return;
+    this.lensPass.uniforms.uTime.value = this.shaderTime;
+    this.lensPass.uniforms.uGLoad.value = this.gLocStrain;
+    this.lensPass.uniforms.uHeatHaze.value = this.heatHazeLevel;
+    this.lensPass.uniforms.uHighQuality.value = this.settings.quality === 'high' ? 1.0 : 0.0;
+  }
+
+  private stepTacticalShaderState(dt: number): void {
+    if ((this.phase === 'playing' || this.replay.isActive()) && this.isFixedWingActive) {
+      const gForce = this.replay.isActive()
+        ? (this.currentReplayFrame?.gForce ?? 1)
+        : this.fixedWing.getGForce();
+      const ab = this.replay.isActive()
+        ? (this.currentReplayFrame?.afterburner ?? 0)
+        : this.fixedWing.getAfterburner();
+      const targetG =
+        gForce > 5.2
+          ? clamp((gForce - 5.2) / 3.8, 0, 0.92)
+          : gForce < -1.6
+            ? -clamp((-1.6 - gForce) / 2.2, 0, 0.78)
+            : 0;
+      const gRate = Math.abs(targetG) > Math.abs(this.gLocStrain) ? 1.8 : 2.6;
+      this.gLocStrain += (targetG - this.gLocStrain) * (1 - Math.exp(-gRate * dt));
+
+      const targetHaze =
+        this.cameraMode === 'chase' && this.platformCategory === 'jet' && ab > 0.04
+          ? ab * (this.settings.quality === 'high' ? 0.85 : 0.45)
+          : 0;
+      this.heatHazeLevel += (targetHaze - this.heatHazeLevel) * (1 - Math.exp(-6.0 * dt));
+    } else {
+      const decay = Math.exp(-4.0 * dt);
+      this.gLocStrain *= decay;
+      this.heatHazeLevel *= decay;
+      if (Math.abs(this.gLocStrain) < 0.002) this.gLocStrain = 0;
+      if (this.heatHazeLevel < 0.002) this.heatHazeLevel = 0;
+    }
+    this.updateLensPassForCamera();
+  }
+
   private updateLensPassForCamera(): void {
     if (!this.lensPass) return;
     const isHigh = this.settings.quality === 'high';
-    const flirActive = this.flirEnabled && (this.cameraMode === 'gimbal' || this.aircraftId === 'mq9_reaper');
+    const flirActive =
+      this.flirEnabled &&
+      (this.cameraMode === 'gimbal' || this.mode === 'siha' || this.isFixedWingActive);
+    const fxActive = Math.abs(this.gLocStrain) > 0.012 || this.heatHazeLevel > 0.012;
     this.lensPass.uniforms.uFlir.value = flirActive ? 1.0 : 0.0;
+    this.syncPostShaderUniforms();
 
     if (this.cameraMode === 'fpv' && !this.isFixedWingActive) {
       const distAmount = clamp(this.settings.lensDistortion, 0, 1);
       this.lensPass.uniforms.uDistortion.value = distAmount * 0.24;
       this.lensPass.uniforms.uVignette.value = 0.16 + distAmount * 0.24;
-      this.lensPass.enabled = distAmount > 0.005 || isHigh || flirActive;
+      this.lensPass.enabled = distAmount > 0.005 || isHigh || flirActive || fxActive;
     } else if (this.cameraMode === 'gopro' && !this.isFixedWingActive) {
       const distAmount = clamp(this.settings.lensDistortion, 0, 1) * 0.45;
       this.lensPass.uniforms.uDistortion.value = distAmount * 0.18;
       this.lensPass.uniforms.uVignette.value = 0.08;
-      this.lensPass.enabled = distAmount > 0.005 || isHigh || flirActive;
+      this.lensPass.enabled = distAmount > 0.005 || isHigh || flirActive || fxActive;
     } else {
       this.lensPass.uniforms.uDistortion.value = 0;
       this.lensPass.uniforms.uVignette.value = flirActive ? 0.22 : 0.08;
-      this.lensPass.enabled = isHigh || flirActive;
+      this.lensPass.enabled = isHigh || flirActive || fxActive;
     }
   }
 
@@ -2546,6 +2607,7 @@ export class FpvEngine {
       this.renderer.setSize(width, height);
       this.composer?.setPixelRatio(dpr);
       this.composer?.setSize(width, height);
+      this.lensPass?.uniforms.uTexelSize.value.set(1 / Math.max(1, width), 1 / Math.max(1, height));
     }
 
     this.currentMap?.setVisualSettings(this.getMapVisualSettings());
@@ -2559,6 +2621,7 @@ export class FpvEngine {
 
   private handleResize(): void {
     if (this.disposed || this.replayExportActive) return;
+    this.syncMobileCombatAssist();
     const width = Math.max(this.container.clientWidth, window.innerWidth, 1);
     const height = Math.max(this.container.clientHeight, window.innerHeight, 1);
 
@@ -2568,6 +2631,7 @@ export class FpvEngine {
     this.renderer.setSize(width, height);
     this.composer?.setSize(width, height);
     this.bloomPass?.resolution.set(width, height);
+    this.lensPass?.uniforms.uTexelSize.value.set(1 / Math.max(1, width), 1 / Math.max(1, height));
   }
 
   private startLoop(): void {
@@ -2690,6 +2754,7 @@ export class FpvEngine {
   }
 
   private update(dt: number): void {
+    this.shaderTime = (this.shaderTime + dt) % 10000;
     let simDt = dt;
     if (this.slowMoTimer > 0) {
       this.slowMoTimer = Math.max(0, this.slowMoTimer - dt);
@@ -2711,6 +2776,7 @@ export class FpvEngine {
       if (this.phase === 'menu') {
         this.updateMenuCamera(dt);
       }
+      this.stepTacticalShaderState(dt);
       this.syncAudioListener();
       this.audio.update({
         throttle: 0,
@@ -2745,6 +2811,7 @@ export class FpvEngine {
       this.menuOrbitAngle += dt * 0.35;
       this.camera.up.set(0, 1, 0);
       this.camera.lookAt(boomPos);
+      this.stepTacticalShaderState(dt);
       this.syncAudioListener();
       this.audio.update({
         throttle: 0,
@@ -2889,6 +2956,7 @@ export class FpvEngine {
         });
       }
 
+      this.stepTacticalShaderState(dt);
       this.telemetryTimer += dt;
       if (this.telemetryTimer >= TELEMETRY_INTERVAL) {
         this.telemetryTimer = 0;
@@ -3103,12 +3171,20 @@ export class FpvEngine {
                   : shakeFromDist * 0.45
           );
           if (res.destroyedNow > 0) {
+            this.combatFeedback.hitSeq += 1;
+            this.combatFeedback.killSeq += 1;
+            triggerHaptic(15);
             this.statusBanner = `HEDEF İMHA (${spec.label.toUpperCase()})`;
             this.statusBannerTimer = 2.0;
           }
           this.emitTelemetryNow();
         }
       );
+      if (this.ballistics.consumeJustLocked()) {
+        this.combatFeedback.lockSeq += 1;
+        triggerHaptic(15);
+        this.emitTelemetryNow();
+      }
     }
 
     // Record 60Hz full-flight sample during live flight + brief post-crash tail
@@ -3135,6 +3211,9 @@ export class FpvEngine {
         this.replay.getRecordedTimeSec()
       );
       if (hit) {
+        this.combatFeedback.hitSeq += 1;
+        this.combatFeedback.killSeq += 1;
+        triggerHaptic(15);
         const hitScale = clamp(speedKmh / 140, 0.6, 1.2);
         this.kamikazeDronesRemaining = Math.max(0, this.kamikazeDronesRemaining - 1);
         this.cameraShake = 1.65;
@@ -3204,6 +3283,9 @@ export class FpvEngine {
             imp.destroyedNow > 0 ? 1.15 : 0.55
           );
           if (imp.destroyedNow > 0) {
+            this.combatFeedback.hitSeq += 1;
+            this.combatFeedback.killSeq += 1;
+            triggerHaptic(15);
             this.statusBanner = `HEDEF İMHA (+${imp.destroyedNow * 2} MÜHİMMAT)`;
             this.statusBannerTimer = 2.2;
           }
@@ -3237,6 +3319,7 @@ export class FpvEngine {
     this.updateHeadlightPose(pose.position, pose.quaternion);
     this.updateActiveCamera(dt, pose.position, pose.quaternion, speedKmh);
     this.updateSihaHologram(dt, pose.position, false);
+    this.stepTacticalShaderState(dt);
     this.syncAudioListener();
 
     this.audio.update({
@@ -3793,11 +3876,15 @@ export class FpvEngine {
   }
 
   private render(): void {
-    const flirActive = this.flirEnabled && (this.cameraMode === 'gimbal' || this.aircraftId === 'mq9_reaper');
+    const flirActive =
+      this.flirEnabled &&
+      (this.cameraMode === 'gimbal' || this.mode === 'siha' || this.isFixedWingActive);
+    const shaderFxActive = Math.abs(this.gLocStrain) > 0.012 || this.heatHazeLevel > 0.012;
     const useComposer =
       this.composer !== null &&
       ((!this.replayExportActive && this.settings.bloomEnabled) ||
         flirActive ||
+        shaderFxActive ||
         (this.cameraMode === 'fpv' && !this.isFixedWingActive && this.settings.lensDistortion > 0.005));
 
     if (useComposer && this.composer) {
@@ -3956,6 +4043,7 @@ export class FpvEngine {
       aircraft: aircraftTelemetry,
       hudHidden: this.hudHidden,
       maxGForce: Math.round(this.flightMaxG * 10) / 10,
+      combatFeedback: { ...this.combatFeedback },
     };
   }
 
@@ -4038,6 +4126,7 @@ export class FpvEngine {
     telemetry.statusBanner = this.statusBannerTimer > 0 ? this.statusBanner : undefined;
     telemetry.hudHidden = this.hudHidden;
     telemetry.maxGForce = Math.round(this.flightMaxG * 10) / 10;
+    telemetry.combatFeedback = { ...this.combatFeedback };
     this.callbacks.onTelemetry(telemetry);
   }
 

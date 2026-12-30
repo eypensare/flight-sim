@@ -61,9 +61,9 @@ function BlackboxStatCell({
   accentClass?: string;
 }): React.ReactElement {
   return (
-    <div className="relative rounded-sm bg-white/[0.025] border border-white/10 px-3.5 py-3 overflow-hidden">
-      <div className="absolute top-0 left-0 w-1.5 h-1.5 border-t border-l border-white/25" />
-      <div className="absolute bottom-0 right-0 w-1.5 h-1.5 border-b border-r border-white/25" />
+    <div className="relative rounded-[2px] bg-[#10151d] border border-[#242c36] px-3.5 py-2.5 overflow-hidden">
+      <div className="absolute top-0 left-0 w-1.5 h-1.5 border-t border-l border-[#3b4656]" />
+      <div className="absolute bottom-0 right-0 w-1.5 h-1.5 border-b border-r border-[#3b4656]" />
       <div className="font-mono text-[10px] tracking-[0.2em] uppercase text-zinc-400">
         {label}
       </div>
@@ -137,7 +137,7 @@ export function PauseOverlay({
 
   if (!isEndScreen && showFullSettings) {
     return (
-      <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-[#09090b]/60 backdrop-blur-md pointer-events-auto">
+      <div className="absolute inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/55 pointer-events-auto">
         <SettingsPanel
           settings={settings}
           onChange={onChangeSettings}
@@ -200,8 +200,8 @@ export function PauseOverlay({
           : 'NO SIGNAL // MOTOR CUT';
 
     return (
-      <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-zinc-950/45 backdrop-blur-[3px] pointer-events-auto">
-        <div className="relative w-full max-w-xl rounded-md bg-zinc-950/82 backdrop-blur-2xl border border-white/15 shadow-[0_24px_80px_rgba(0,0,0,0.88)] overflow-hidden">
+      <div className="absolute inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/55 pointer-events-auto">
+        <div className="relative w-full max-w-xl max-h-[calc(100dvh-1.5rem)] overflow-y-auto rounded-[3px] bg-[#0c0f14]/95 border border-[#262e38] shadow-[0_24px_64px_rgba(0,0,0,0.88)]">
           {/* Tactical Corner Brackets */}
           <div className={`pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 z-10 ${bracketColor}`} />
           <div className={`pointer-events-none absolute top-0 right-0 w-3.5 h-3.5 border-t-2 border-r-2 z-10 ${bracketColor}`} />
@@ -407,11 +407,11 @@ export function PauseOverlay({
               <button
                 type="button"
                 onClick={onRestart}
-                className="w-full py-3 px-4 rounded-sm bg-white hover:bg-zinc-200 text-zinc-950 font-mono font-bold text-sm tracking-[0.18em] uppercase flex items-center justify-center gap-2 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer shadow-[0_6px_24px_rgba(255,255,255,0.14)]"
+                className="w-full py-3 px-4 rounded-[2px] bg-[#c97a10] hover:bg-[#dc8816] active:bg-[#b56d0d] border border-[#f59e0b]/80 text-[#090b0e] font-mono font-bold text-sm tracking-[0.18em] uppercase flex items-center justify-center gap-2 transition-colors duration-150 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>Yeniden Başlat</span>
-                <span className="px-1.5 py-0.5 rounded bg-zinc-950/15 font-mono text-[10px] tracking-wider">
+                <span className="px-1.5 py-0.5 rounded-[2px] bg-black/15 font-mono text-[10px] tracking-wider">
                   R
                 </span>
               </button>
@@ -425,19 +425,19 @@ export function PauseOverlay({
                     disabled={!canReplay}
                     onClick={() => canReplay && onStartReplay?.()}
                     title={canReplay ? 'Uçuş ve kaza anını tekrar izle (P)' : 'Yeterli tekrar kaydı yok'}
-                    className={`w-full py-2.5 px-4 rounded-sm border font-mono text-xs font-bold tracking-[0.16em] uppercase flex items-center justify-center gap-2 transition-all duration-200 ${
+                    className={`w-full py-2.5 px-4 rounded-[2px] border font-mono text-xs font-bold tracking-[0.16em] uppercase flex items-center justify-center gap-2 transition-colors duration-150 ${
                       canReplay
-                        ? 'bg-red-500/15 hover:bg-red-500/25 border-red-400/45 text-red-100 hover:text-white cursor-pointer shadow-[0_0_20px_rgba(239,68,68,0.12)] hover:scale-[1.01] active:scale-[0.99]'
-                        : 'bg-white/[0.02] border-white/10 text-zinc-500 opacity-50 cursor-not-allowed'
+                        ? 'bg-red-500/15 hover:bg-red-500/25 border-red-400/45 text-red-100 hover:text-white cursor-pointer'
+                        : 'bg-[#0f131a] border-[#242c36] text-zinc-500 opacity-50 cursor-not-allowed'
                     }`}
                   >
                     <Film className="w-3.5 h-3.5" />
                     <span>Tekrar İzle</span>
                     <span
-                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] tracking-wider ${
+                      className={`px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] tracking-wider ${
                         canReplay
                           ? 'bg-red-400/20 text-red-100 border border-red-400/30'
-                          : 'bg-white/5 text-zinc-500 border border-white/10'
+                          : 'bg-[#161c24] text-zinc-500 border border-[#242c36]'
                       }`}
                     >
                       P
@@ -448,7 +448,7 @@ export function PauseOverlay({
               <button
                 type="button"
                 onClick={onReturnToMenu}
-                className="w-full py-2.5 px-4 rounded-sm bg-white/[0.04] hover:bg-white/[0.1] border border-white/12 text-zinc-300 hover:text-white font-mono text-xs font-semibold tracking-[0.14em] uppercase flex items-center justify-center gap-1.5 transition-all duration-200 cursor-pointer"
+                className="w-full py-2.5 px-4 rounded-[2px] bg-[#121720] hover:bg-[#1a222e] border border-[#28313c] text-zinc-300 hover:text-white font-mono text-xs font-semibold tracking-[0.14em] uppercase flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer"
               >
                 <Home className="w-3.5 h-3.5" />
                 <span>Ana Menü</span>
@@ -461,22 +461,25 @@ export function PauseOverlay({
   }
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-[#09090b]/60 backdrop-blur-md pointer-events-auto">
+    <div className="absolute inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/55 pointer-events-auto">
       <div
-        className={`w-full max-w-lg rounded-2xl ${GLASS_PANEL} p-6 space-y-5`}
+        className={`relative w-full max-w-lg max-h-[calc(100dvh-1.5rem)] overflow-y-auto rounded-[3px] ${GLASS_PANEL} p-4 sm:p-6 space-y-4 sm:space-y-5`}
       >
+        <div className="pointer-events-none absolute top-0 left-0 w-2.5 h-2.5 border-t border-l border-[#e5951a]/60" />
+        <div className="pointer-events-none absolute bottom-0 right-0 w-2.5 h-2.5 border-b border-r border-[#e5951a]/60" />
+
         {/* Header */}
-        <div className="flex items-start justify-between border-b border-white/10 pb-3">
+        <div className="flex items-start justify-between border-b border-[#222933] pb-3">
           <div className="space-y-0.5">
-            <div className="font-mono text-[10px] tracking-[0.22em] uppercase text-zinc-500">
+            <div className="font-mono text-[10px] tracking-[0.22em] uppercase text-[#e5951a]">
               {modeLabel} · {!isJet && !isSiha ? `${telemetry.flightMode} · ` : ''}
               {telemetry.mapName}
             </div>
-            <h2 className="text-lg font-semibold tracking-tight text-white">
+            <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
               Duraklatıldı
             </h2>
           </div>
-          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-zinc-500 mt-1">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-zinc-400 mt-1">
             <Kbd>Esc</Kbd> devam
           </span>
         </div>
@@ -545,13 +548,13 @@ export function PauseOverlay({
         </div>
 
         {/* Actions */}
-        <div className="space-y-2.5 pt-1">
+        <div className="space-y-2 pt-1">
           <button
             type="button"
             onClick={onResume}
-            className="w-full py-3 px-4 rounded-xl bg-white text-zinc-950 font-semibold text-sm tracking-[0.14em] uppercase flex items-center justify-center gap-2 hover:bg-zinc-200 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+            className="w-full py-3 px-4 rounded-[2px] bg-[#c97a10] hover:bg-[#dc8816] active:bg-[#b56d0d] border border-[#f59e0b]/80 text-[#090b0e] font-bold text-sm tracking-[0.14em] uppercase flex items-center justify-center gap-2 transition-colors duration-150 cursor-pointer"
           >
-            <Play className="w-4 h-4 fill-zinc-950" />
+            <Play className="w-4 h-4 fill-[#090b0e]" />
             <span>Devam Et</span>
           </button>
 
@@ -559,7 +562,7 @@ export function PauseOverlay({
             <button
               type="button"
               onClick={onRestart}
-              className="py-2.5 px-3 rounded-xl bg-white/[0.05] text-white border border-white/10 hover:bg-white/12 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+              className="py-2.5 px-3 rounded-[2px] bg-[#121720] text-zinc-100 border border-[#28313c] hover:bg-[#1a222e] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Yeniden</span>
@@ -569,7 +572,7 @@ export function PauseOverlay({
             <button
               type="button"
               onClick={() => setShowFullSettings(true)}
-              className="py-2.5 px-3 rounded-xl bg-white/[0.05] text-white border border-white/10 hover:bg-white/12 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+              className="py-2.5 px-3 rounded-[2px] bg-[#121720] text-zinc-100 border border-[#28313c] hover:bg-[#1a222e] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer"
             >
               <Settings className="w-3.5 h-3.5" />
               <span>Ayarlar</span>
@@ -578,7 +581,7 @@ export function PauseOverlay({
             <button
               type="button"
               onClick={onReturnToMenu}
-              className="py-2.5 px-3 rounded-xl bg-white/[0.05] text-zinc-300 border border-white/10 hover:bg-white/12 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+              className="py-2.5 px-3 rounded-[2px] bg-[#121720] text-zinc-300 border border-[#28313c] hover:bg-[#1a222e] hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer"
             >
               <Home className="w-3.5 h-3.5" />
               <span>Ana Menü</span>
