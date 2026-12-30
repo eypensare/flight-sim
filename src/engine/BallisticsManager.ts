@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { PhysicsWorld } from './PhysicsWorld';
 import type { KamikazeManager, BombImpactResult } from './KamikazeManager';
-import type { AircraftId, WeaponSlotState, WeaponType } from './types';
+import type { AircraftId, MissileLockState, WeaponSlotState, WeaponType } from './types';
 
 interface WeaponSpec {
   id: WeaponType;
@@ -47,6 +47,20 @@ const WEAPON_SPECS: Record<WeaponType, WeaponSpec> = {
     proNavN: 0,
     maxTurnG: 0,
   },
+  gbu31: {
+    id: 'gbu31',
+    label: 'GBU-31 JDAM 2000lb',
+    kind: 'bomb',
+    maxAmmo: 4,
+    cooldownSec: 0.85,
+    dragCoeff: 0.00048,
+    muzzleSpeedMs: 0,
+    blastRadiusM: 46,
+    burnTimeSec: 0,
+    burnAccelMs2: 0,
+    proNavN: 0,
+    maxTurnG: 0,
+  },
   hellfire: {
     id: 'hellfire',
     label: 'AGM-114 Hellfire',
@@ -69,11 +83,11 @@ const WEAPON_SPECS: Record<WeaponType, WeaponSpec> = {
     cooldownSec: 0.9,
     dragCoeff: 0.0008,
     muzzleSpeedMs: 36,
-    blastRadiusM: 17,
-    burnTimeSec: 4.0,
-    burnAccelMs2: 110,
-    proNavN: 4.2,
-    maxTurnG: 25,
+    blastRadiusM: 18,
+    burnTimeSec: 4.5,
+    burnAccelMs2: 105,
+    proNavN: 4.5,
+    maxTurnG: 32,
   },
   gun_20mm: {
     id: 'gun_20mm',
@@ -107,9 +121,9 @@ const WEAPON_SPECS: Record<WeaponType, WeaponSpec> = {
 
 const AIRCRAFT_LOADOUTS: Partial<Record<AircraftId, WeaponType[]>> = {
   mq9_reaper: ['gbu12', 'hellfire'],
-  f16c: ['gun_20mm', 'mk82', 'maverick'],
+  f16c: ['gun_20mm', 'mk82', 'gbu31', 'maverick'],
   f22a: ['gun_20mm', 'gbu12'],
-  a10c: ['gun_30mm', 'maverick', 'mk82'],
+  a10c: ['gun_30mm', 'maverick', 'mk82', 'gbu31'],
 };
 
 const GUN_WING_POD_CONFIG: Record<
@@ -166,7 +180,53 @@ export interface BallisticsTelemetrySnapshot {
   weapons: WeaponSlotState[];
   ccipScreen: { x: number; y: number; visible: boolean; inRange: boolean };
   lockedTargetScreen: { x: number; y: number; visible: boolean; distanceM: number };
+  missileLockState: MissileLockState;
+  missileLockProgress: number;
+  flareAmmo: number;
+  flareMaxAmmo: number;
 }
+
+interface PooledFlare {
+  active: boolean;
+  group: THREE.Group;
+  coreMat: THREE.MeshBasicMaterial;
+  haloMat: THREE.MeshBasicMaterial;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  emitSmokeAccum: number;
+  emitSparkAccum: number;
+}
+
+const FLARE_POOL_SIZE = 24;
+const FLARE_SMOKE_COUNT = 420;
+const FLARE_SPARK_COUNT = 280;
+const FLARE_BURST_SIZE = 5;
+const FLARE_BURST_INTERVAL_SEC = 0.085;
+const FLARE_SALVO_COOLDOWN_SEC = 0.65;
+const FLARE_PARTICLE_VERT = /* glsl */ `
+  attribute float aSize;
+  attribute float aAlpha;
+  varying float vAlpha;
+  void main() {
+    vAlpha = aAlpha;
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    gl_PointSize = aSize * (280.0 / max(1.0, -mvPos.z));
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+const FLARE_PARTICLE_FRAG = /* glsl */ `
+  uniform vec3 uColor;
+  varying float vAlpha;
+  void main() {
+    vec2 c = gl_PointCoord - vec2(0.5);
+    float d = dot(c, c);
+    if (d > 0.25 || vAlpha <= 0.005) discard;
+    float soft = 1.0 - smoothstep(0.02, 0.25, d);
+    gl_FragColor = vec4(uColor, soft * vAlpha);
+  }
+`;
 
 function segmentToSphereSq(
   ax: number,
@@ -250,14 +310,51 @@ export class BallisticsManager {
 
   private lockedTargetPos = new THREE.Vector3();
   private lockedTargetDistM = 0;
+  private lockedTargetId: number | null = null;
+  private lockProgress = 0;
+  private missileLockState: MissileLockState = 'NONE';
   private hasLock = false;
+
+  // Countermeasure Flare magazine, salvo queue & zero-GC particle pools
+  private flareMaxAmmo = 60;
+  private flareAmmo = 60;
+  private flareSalvoCooldown = 0;
+  private flareResupplyTimer = 0;
+  private flareBurstRemaining = 0;
+  private flareBurstTimer = 0;
+  private flareBurstStep = 0;
+  private flarePool: PooledFlare[] = [];
+  private flareCoreGeo = new THREE.SphereGeometry(0.24, 8, 8);
+  private flareHaloGeo = new THREE.SphereGeometry(0.72, 8, 8);
+
+  private smokePos = new Float32Array(FLARE_SMOKE_COUNT * 3);
+  private smokeVel = new Float32Array(FLARE_SMOKE_COUNT * 3);
+  private smokeAge = new Float32Array(FLARE_SMOKE_COUNT);
+  private smokeMaxAge = new Float32Array(FLARE_SMOKE_COUNT);
+  private smokeSize = new Float32Array(FLARE_SMOKE_COUNT);
+  private smokeAlpha = new Float32Array(FLARE_SMOKE_COUNT);
+  private smokeCursor = 0;
+  private smokePoints: THREE.Points;
+  private smokeMat: THREE.ShaderMaterial;
+
+  private sparkPos = new Float32Array(FLARE_SPARK_COUNT * 3);
+  private sparkVel = new Float32Array(FLARE_SPARK_COUNT * 3);
+  private sparkAge = new Float32Array(FLARE_SPARK_COUNT);
+  private sparkMaxAge = new Float32Array(FLARE_SPARK_COUNT);
+  private sparkSize = new Float32Array(FLARE_SPARK_COUNT);
+  private sparkAlpha = new Float32Array(FLARE_SPARK_COUNT);
+  private sparkCursor = 0;
+  private sparkPoints: THREE.Points;
+  private sparkMat: THREE.ShaderMaterial;
 
   // Shared geometries & materials
   private bombBodyGeo = new THREE.CylinderGeometry(0.18, 0.22, 1.8, 10);
+  private jdamBodyGeo = new THREE.CylinderGeometry(0.26, 0.32, 2.5, 12);
   private missileBodyGeo = new THREE.CylinderGeometry(0.12, 0.14, 2.0, 10);
   private tracerGeo = new THREE.CylinderGeometry(0.075, 0.075, 3.4, 6);
   private flameGeo = new THREE.ConeGeometry(0.18, 1.6, 8);
   private bombMat = new THREE.MeshStandardMaterial({ color: 0x3b4238, roughness: 0.55, metalness: 0.35 });
+  private jdamMat = new THREE.MeshStandardMaterial({ color: 0x2f3632, roughness: 0.5, metalness: 0.42 });
   private missileMat = new THREE.MeshStandardMaterial({ color: 0xd4d4d8, roughness: 0.45, metalness: 0.4 });
   private tracer20Mat = new THREE.MeshBasicMaterial({ color: 0xffd27a });
   private tracer30Mat = new THREE.MeshBasicMaterial({ color: 0xff7b29 });
@@ -302,6 +399,7 @@ export class BallisticsManager {
     this.scene.add(this.root);
 
     this.bombBodyGeo.rotateX(Math.PI / 2);
+    this.jdamBodyGeo.rotateX(Math.PI / 2);
     this.missileBodyGeo.rotateX(Math.PI / 2);
     this.tracerGeo.rotateX(Math.PI / 2);
     this.flameGeo.rotateX(-Math.PI / 2);
@@ -345,6 +443,74 @@ export class BallisticsManager {
     this.laserDot = new THREE.Mesh(new THREE.SphereGeometry(0.85, 12, 10), laserMat);
     this.laserDot.visible = false;
     this.root.add(this.laserDot);
+
+    // Pre-allocate countermeasure flare decoy pool
+    for (let i = 0; i < FLARE_POOL_SIZE; i++) {
+      const grp = new THREE.Group();
+      grp.visible = false;
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xfffbe6,
+        transparent: true,
+        opacity: 1,
+        depthWrite: false,
+      });
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: 0xffa938,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      grp.add(new THREE.Mesh(this.flareCoreGeo, coreMat));
+      grp.add(new THREE.Mesh(this.flareHaloGeo, haloMat));
+      this.root.add(grp);
+      this.flarePool.push({
+        active: false,
+        group: grp,
+        coreMat,
+        haloMat,
+        position: new THREE.Vector3(),
+        velocity: new THREE.Vector3(),
+        age: 0,
+        maxAge: 2.6,
+        emitSmokeAccum: 0,
+        emitSparkAccum: 0,
+      });
+    }
+
+    // 1-draw-call flare smoke trail ring buffer (true alpha fade)
+    const smokeGeo = new THREE.BufferGeometry();
+    smokeGeo.setAttribute('position', new THREE.BufferAttribute(this.smokePos, 3));
+    smokeGeo.setAttribute('aSize', new THREE.BufferAttribute(this.smokeSize, 1));
+    smokeGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.smokeAlpha, 1));
+    this.smokeMat = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(0xe4e4e7) } },
+      vertexShader: FLARE_PARTICLE_VERT,
+      fragmentShader: FLARE_PARTICLE_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+    this.smokePoints = new THREE.Points(smokeGeo, this.smokeMat);
+    this.smokePoints.frustumCulled = false;
+    this.root.add(this.smokePoints);
+
+    // 1-draw-call flare magnesium sparks ring buffer (additive glitter)
+    const sparkGeo = new THREE.BufferGeometry();
+    sparkGeo.setAttribute('position', new THREE.BufferAttribute(this.sparkPos, 3));
+    sparkGeo.setAttribute('aSize', new THREE.BufferAttribute(this.sparkSize, 1));
+    sparkGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.sparkAlpha, 1));
+    this.sparkMat = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(0xffcf70) } },
+      vertexShader: FLARE_PARTICLE_VERT,
+      fragmentShader: FLARE_PARTICLE_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.sparkPoints = new THREE.Points(sparkGeo, this.sparkMat);
+    this.sparkPoints.frustumCulled = false;
+    this.root.add(this.sparkPoints);
   }
 
   private createMuzzleFlashGroup(): THREE.Group {
@@ -445,6 +611,12 @@ export class BallisticsManager {
     }));
     this.activeSlotIdx = 0;
     this.cooldown = 0;
+    this.flareAmmo = this.flareMaxAmmo;
+    this.flareSalvoCooldown = 0;
+    this.flareResupplyTimer = 0;
+    this.flareBurstRemaining = 0;
+    this.flareBurstTimer = 0;
+    this.flareBurstStep = 0;
   }
 
   public getActiveWeaponSpec(): WeaponSpec | null {
@@ -455,11 +627,12 @@ export class BallisticsManager {
     return this.activeSlotIdx;
   }
 
-  public getAmmoTuple(): [number, number, number] {
+  public getAmmoTuple(): [number, number, number, number] {
     return [
       this.slots[0]?.ammo ?? 0,
       this.slots[1]?.ammo ?? 0,
       this.slots[2]?.ammo ?? 0,
+      this.slots[3]?.ammo ?? 0,
     ];
   }
 
@@ -489,7 +662,9 @@ export class BallisticsManager {
     let mesh: THREE.Object3D;
     let flameMesh: THREE.Mesh | undefined;
     if (spec.kind === 'bomb') {
-      mesh = new THREE.Mesh(this.bombBodyGeo, this.bombMat);
+      mesh = spec.id === 'gbu31'
+        ? new THREE.Mesh(this.jdamBodyGeo, this.jdamMat)
+        : new THREE.Mesh(this.bombBodyGeo, this.bombMat);
     } else if (spec.kind === 'missile') {
       const grp = new THREE.Group();
       const body = new THREE.Mesh(this.missileBodyGeo, this.missileMat);
@@ -556,10 +731,24 @@ export class BallisticsManager {
         if (p.targetPoint && speed > 5) {
           this.tmpRelPos.subVectors(p.targetPoint, p.position);
           const rSq = this.tmpRelPos.lengthSq();
-          if (rSq > 4.0) {
+          const closing = this.tmpRelPos.dot(p.velocity) > 0 || p.age < 0.8;
+          if (rSq > 1.0 && closing) {
+            // Corrected ProNav: a_cmd = N * (Omega x V_m), Omega = (R x V_rel) / |R|^2
             this.tmpRelVel.copy(p.velocity).negate();
             this.tmpOmega.crossVectors(this.tmpRelPos, this.tmpRelVel).divideScalar(rSq);
-            this.tmpAccel.crossVectors(p.velocity, this.tmpOmega).multiplyScalar(p.spec.proNavN);
+            this.tmpAccel.crossVectors(this.tmpOmega, p.velocity).multiplyScalar(p.spec.proNavN);
+
+            // Subtle initial pursuit blend off the rail for wide off-boresight launches
+            if (p.age < 0.65) {
+              const rLen = Math.sqrt(rSq);
+              this.tmpDir.copy(this.tmpRelPos).divideScalar(rLen);
+              const pursuitBlend = (1 - p.age / 0.65) * 65.0;
+              this.tmpAccel.addScaledVector(this.tmpDir, pursuitBlend);
+            }
+
+            // Gravity compensation so missiles don't sag below line-of-sight
+            this.tmpAccel.y += GRAVITY_MS2;
+
             const maxAccel = p.spec.maxTurnG * GRAVITY_MS2;
             const accelMag = this.tmpAccel.length();
             if (accelMag > maxAccel) {
@@ -587,7 +776,7 @@ export class BallisticsManager {
 
       let hit = false;
       for (const t of targets) {
-        const rad = t.hitRadius + (p.spec.kind === 'gun' ? 2.4 : 3.2);
+        const rad = t.hitRadius + (p.spec.kind === 'gun' ? 2.4 : p.spec.kind === 'missile' ? 3.8 : 3.2);
         const dSq = segmentToSphereSq(
           p.prevPosition.x,
           p.prevPosition.y,
@@ -754,17 +943,21 @@ export class BallisticsManager {
       grp.add(flameMesh);
       mesh = grp;
 
-      // Acquire lock: laser spot takes priority, else nearest target in forward cone
+      // Acquire lock: laser spot takes priority, else sticky lockedTargetId, else nearest target in wide forward cone
       if (this.laserActive) {
         targetPoint = this.laserWorldPos.clone();
       } else {
-        const best = this.findBestForwardTarget(originPos, this.tmpForward);
-        if (best) {
-          targetId = best.id;
+        const targets = this.kamikaze.getLivingTargets();
+        const sticky = this.lockedTargetId !== null
+          ? targets.find((t) => t.id === this.lockedTargetId) ?? null
+          : null;
+        const chosen = sticky ?? this.findBestForwardTarget(originPos, this.tmpForward);
+        if (chosen) {
+          targetId = chosen.id;
           targetPoint = new THREE.Vector3(
-            best.position.x,
-            best.position.y + best.centerOffsetY,
-            best.position.z
+            chosen.position.x,
+            chosen.position.y + chosen.centerOffsetY,
+            chosen.position.z
           );
         }
       }
@@ -811,17 +1004,268 @@ export class BallisticsManager {
         t.position.z - origin.z
       );
       const dist = this.tmpRelPos.length();
-      if (dist < 15 || dist > 1600) continue;
+      if (dist < 15 || dist > 3200) continue;
       this.tmpRelPos.divideScalar(dist);
       const dot = this.tmpRelPos.dot(forward);
-      if (dot < 0.72) continue;
-      const score = dot - dist * 0.00018;
+      // Wide ~55° half-angle seeker cone for reliable AGM-65 lock in AoA maneuvers & chase view
+      if (dot < 0.57) continue;
+      const stickyBonus = t.id === this.lockedTargetId ? 0.09 : 0;
+      const score = dot - dist * 0.00010 + stickyBonus;
       if (score > bestScore) {
         bestScore = score;
         best = t;
       }
     }
     return best;
+  }
+
+  public deployFlares(): boolean {
+    if (this.flareAmmo <= 0 || this.flareSalvoCooldown > 0 || this.flareBurstRemaining > 0) {
+      return false;
+    }
+    this.flareBurstRemaining = Math.min(FLARE_BURST_SIZE, this.flareAmmo);
+    this.flareBurstTimer = 0;
+    this.flareBurstStep = 0;
+    this.flareSalvoCooldown = FLARE_SALVO_COOLDOWN_SEC;
+    return true;
+  }
+
+  private emitSmokePuff(x: number, y: number, z: number, vx: number, vy: number, vz: number): void {
+    const i = this.smokeCursor;
+    this.smokeCursor = (this.smokeCursor + 1) % FLARE_SMOKE_COUNT;
+    const i3 = i * 3;
+    this.smokePos[i3] = x;
+    this.smokePos[i3 + 1] = y;
+    this.smokePos[i3 + 2] = z;
+    this.smokeVel[i3] = vx;
+    this.smokeVel[i3 + 1] = vy;
+    this.smokeVel[i3 + 2] = vz;
+    this.smokeAge[i] = 0;
+    this.smokeMaxAge[i] = 2.0 + Math.random() * 0.55;
+    this.smokeSize[i] = 1.1;
+    this.smokeAlpha[i] = 0.42;
+  }
+
+  private emitSpark(x: number, y: number, z: number, vx: number, vy: number, vz: number): void {
+    const i = this.sparkCursor;
+    this.sparkCursor = (this.sparkCursor + 1) % FLARE_SPARK_COUNT;
+    const i3 = i * 3;
+    this.sparkPos[i3] = x;
+    this.sparkPos[i3 + 1] = y;
+    this.sparkPos[i3 + 2] = z;
+    this.sparkVel[i3] = vx;
+    this.sparkVel[i3 + 1] = vy;
+    this.sparkVel[i3 + 2] = vz;
+    this.sparkAge[i] = 0;
+    this.sparkMaxAge[i] = 0.35 + Math.random() * 0.25;
+    this.sparkSize[i] = 0.55 + Math.random() * 0.45;
+    this.sparkAlpha[i] = 0.95;
+  }
+
+  public spawnReplayFlare(pos: THREE.Vector3, vel: THREE.Vector3): void {
+    this.allocateFlareHead(pos, vel);
+  }
+
+  private allocateFlareHead(pos: THREE.Vector3, vel: THREE.Vector3): void {
+    let slot = this.flarePool.find((f) => !f.active);
+    if (!slot) {
+      slot = this.flarePool.reduce((oldest, cur) => (cur.age > oldest.age ? cur : oldest));
+    }
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = 2.6;
+    slot.emitSmokeAccum = 0;
+    slot.emitSparkAccum = 0;
+    slot.position.copy(pos);
+    slot.velocity.copy(vel);
+    slot.group.position.copy(pos);
+    slot.group.visible = true;
+    slot.coreMat.opacity = 1.0;
+    slot.haloMat.opacity = 0.9;
+
+    // Initial ejection pyrotechnic puff & spark burst
+    for (let k = 0; k < 6; k++) {
+      this.emitSpark(
+        pos.x,
+        pos.y,
+        pos.z,
+        vel.x * 0.4 + (Math.random() - 0.5) * 16,
+        vel.y * 0.4 + (Math.random() - 0.5) * 14,
+        vel.z * 0.4 + (Math.random() - 0.5) * 16
+      );
+    }
+    this.emitSmokePuff(
+      pos.x,
+      pos.y,
+      pos.z,
+      vel.x * 0.2 + (Math.random() - 0.5) * 2,
+      1.0 + Math.random() * 1.2,
+      vel.z * 0.2 + (Math.random() - 0.5) * 2
+    );
+  }
+
+  public updateFlares(
+    dt: number,
+    originPos: THREE.Vector3,
+    aircraftQuat: THREE.Quaternion,
+    aircraftVel: THREE.Vector3,
+    onFlarePop?: (worldPos: THREE.Vector3, initVel: THREE.Vector3) => void
+  ): void {
+    if (this.flareSalvoCooldown > 0) {
+      this.flareSalvoCooldown = Math.max(0, this.flareSalvoCooldown - dt);
+    }
+    if (this.flareAmmo <= 0 && this.flareBurstRemaining <= 0) {
+      this.flareResupplyTimer += dt;
+      if (this.flareResupplyTimer >= 12.0) {
+        this.flareResupplyTimer = 0;
+        this.flareAmmo = this.flareMaxAmmo;
+      }
+    } else {
+      this.flareResupplyTimer = 0;
+    }
+
+    if (this.flareBurstRemaining > 0) {
+      this.flareBurstTimer -= dt;
+      if (this.flareBurstTimer <= 0 && this.flareAmmo > 0) {
+        const side = this.flareBurstStep % 2 === 0 ? 1 : -1;
+        this.flareBurstStep += 1;
+        this.flareBurstRemaining -= 1;
+        this.flareAmmo -= 1;
+        this.flareBurstTimer = FLARE_BURST_INTERVAL_SEC;
+
+        const spawnPos = new THREE.Vector3(side * 1.1, -0.55, 3.2)
+          .applyQuaternion(aircraftQuat)
+          .add(originPos);
+        const ejectVel = new THREE.Vector3(
+          side * (19 + Math.random() * 6),
+          -5.5 + (Math.random() - 0.5) * 3.5,
+          10 + Math.random() * 5
+        ).applyQuaternion(aircraftQuat);
+        const initVel = aircraftVel.clone().add(ejectVel);
+
+        this.allocateFlareHead(spawnPos, initVel);
+        onFlarePop?.(spawnPos, initVel);
+      }
+    }
+
+    this.updateFlaresVisualOnly(dt);
+  }
+
+  public updateFlaresVisualOnly(dt: number): void {
+    const flareDrag = Math.exp(-1.75 * dt);
+    const puffDrag = Math.exp(-1.35 * dt);
+
+    for (const f of this.flarePool) {
+      if (!f.active) continue;
+      f.age += dt;
+      if (f.age >= f.maxAge) {
+        f.active = false;
+        f.group.visible = false;
+        continue;
+      }
+
+      f.velocity.multiplyScalar(flareDrag);
+      f.velocity.y -= GRAVITY_MS2 * dt;
+      f.position.addScaledVector(f.velocity, dt);
+      if (f.position.y <= 0.2) {
+        f.position.y = 0.2;
+        f.velocity.y = Math.abs(f.velocity.y) * 0.25;
+        f.velocity.x *= 0.65;
+        f.velocity.z *= 0.65;
+      }
+      f.group.position.copy(f.position);
+
+      const lifeFrac = f.age / f.maxAge;
+      const flicker = 0.85 + Math.random() * 0.3;
+      const s = (1.0 - lifeFrac * 0.55) * flicker;
+      f.group.scale.setScalar(s);
+      f.coreMat.opacity = Math.max(0, 1.0 - lifeFrac * lifeFrac);
+      f.haloMat.opacity = Math.max(0, (1.0 - lifeFrac) * 0.9 * flicker);
+
+      f.emitSmokeAccum += dt;
+      if (f.emitSmokeAccum >= 0.032) {
+        f.emitSmokeAccum = 0;
+        this.emitSmokePuff(
+          f.position.x + (Math.random() - 0.5) * 0.35,
+          f.position.y + (Math.random() - 0.5) * 0.35,
+          f.position.z + (Math.random() - 0.5) * 0.35,
+          (Math.random() - 0.5) * 1.4,
+          0.9 + Math.random() * 0.9,
+          (Math.random() - 0.5) * 1.4
+        );
+      }
+
+      f.emitSparkAccum += dt;
+      if (f.emitSparkAccum >= 0.024) {
+        f.emitSparkAccum = 0;
+        this.emitSpark(
+          f.position.x,
+          f.position.y,
+          f.position.z,
+          (Math.random() - 0.5) * 8.5,
+          (Math.random() - 0.5) * 8.5,
+          (Math.random() - 0.5) * 8.5
+        );
+      }
+    }
+
+    // Update smoke puff ring buffer
+    let smokeDirty = false;
+    for (let i = 0; i < FLARE_SMOKE_COUNT; i++) {
+      const maxA = this.smokeMaxAge[i];
+      if (maxA <= 0) continue;
+      this.smokeAge[i] += dt;
+      const a = this.smokeAge[i];
+      if (a >= maxA) {
+        this.smokeMaxAge[i] = 0;
+        this.smokeAlpha[i] = 0;
+        smokeDirty = true;
+        continue;
+      }
+      const u = a / maxA;
+      const i3 = i * 3;
+      this.smokeVel[i3] *= puffDrag;
+      this.smokeVel[i3 + 2] *= puffDrag;
+      this.smokePos[i3] += this.smokeVel[i3] * dt;
+      this.smokePos[i3 + 1] += this.smokeVel[i3 + 1] * dt;
+      this.smokePos[i3 + 2] += this.smokeVel[i3 + 2] * dt;
+      this.smokeSize[i] = 1.1 + u * 3.1;
+      this.smokeAlpha[i] = Math.max(0, 0.42 * (1 - u));
+      smokeDirty = true;
+    }
+    if (smokeDirty) {
+      (this.smokePoints.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (this.smokePoints.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+      (this.smokePoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    // Update spark ring buffer
+    let sparkDirty = false;
+    for (let i = 0; i < FLARE_SPARK_COUNT; i++) {
+      const maxA = this.sparkMaxAge[i];
+      if (maxA <= 0) continue;
+      this.sparkAge[i] += dt;
+      const a = this.sparkAge[i];
+      if (a >= maxA) {
+        this.sparkMaxAge[i] = 0;
+        this.sparkAlpha[i] = 0;
+        sparkDirty = true;
+        continue;
+      }
+      const u = a / maxA;
+      const i3 = i * 3;
+      this.sparkVel[i3 + 1] -= GRAVITY_MS2 * 0.65 * dt;
+      this.sparkPos[i3] += this.sparkVel[i3] * dt;
+      this.sparkPos[i3 + 1] += this.sparkVel[i3 + 1] * dt;
+      this.sparkPos[i3 + 2] += this.sparkVel[i3 + 2] * dt;
+      this.sparkAlpha[i] = Math.max(0, (1 - u) * 0.95);
+      sparkDirty = true;
+    }
+    if (sparkDirty) {
+      (this.sparkPoints.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (this.sparkPoints.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+      (this.sparkPoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    }
   }
 
   public update(
@@ -839,6 +1283,24 @@ export class BallisticsManager {
         this.leftMuzzleFlash.visible = false;
         this.rightMuzzleFlash.visible = false;
       }
+    }
+
+    // Advance progressive missile lock-on (~0.30s crisp acquisition)
+    const activeSlot = this.slots[this.activeSlotIdx];
+    if (activeSlot?.spec.kind === 'missile') {
+      if (this.laserActive) {
+        this.lockProgress = 1;
+        this.missileLockState = 'LOCKED';
+      } else if (this.hasLock && this.lockedTargetId !== null) {
+        this.lockProgress = Math.min(1, this.lockProgress + dt / 0.30);
+        this.missileLockState = this.lockProgress >= 1 ? 'LOCKED' : 'ACQ';
+      } else {
+        this.lockProgress = 0;
+        this.missileLockState = 'SEEK';
+      }
+    } else {
+      this.lockProgress = 0;
+      this.missileLockState = 'NONE';
     }
 
     const targets = this.kamikaze.getLivingTargets();
@@ -880,15 +1342,28 @@ export class BallisticsManager {
           }
         }
 
-        // Proportional Navigation: a_cmd = N * (V_m x Omega), Omega = (R x V_rel) / |R|^2
+        // Proportional Navigation: a_cmd = N * (Omega x V_m), Omega = (R x V_rel) / |R|^2
         if (p.targetPoint && speed > 5) {
           this.tmpRelPos.subVectors(p.targetPoint, p.position);
           const rSq = this.tmpRelPos.lengthSq();
-          if (rSq > 4.0) {
+          const closing = this.tmpRelPos.dot(p.velocity) > 0 || p.age < 0.8;
+          if (rSq > 1.0 && closing) {
             // Target assumed stationary -> V_rel = -V_m
             this.tmpRelVel.copy(p.velocity).negate();
             this.tmpOmega.crossVectors(this.tmpRelPos, this.tmpRelVel).divideScalar(rSq);
-            this.tmpAccel.crossVectors(p.velocity, this.tmpOmega).multiplyScalar(p.spec.proNavN);
+            // Fixed sign: Omega x V_m steers TOWARD the target (previously inverted V_m x Omega!)
+            this.tmpAccel.crossVectors(this.tmpOmega, p.velocity).multiplyScalar(p.spec.proNavN);
+
+            // Initial pursuit blend off the rail for wide off-boresight shots
+            if (p.age < 0.65) {
+              const rLen = Math.sqrt(rSq);
+              this.tmpDir.copy(this.tmpRelPos).divideScalar(rLen);
+              const pursuitBlend = (1 - p.age / 0.65) * 65.0;
+              this.tmpAccel.addScaledVector(this.tmpDir, pursuitBlend);
+            }
+
+            // Gravity compensation so the missile doesn't sag below line-of-sight
+            this.tmpAccel.y += GRAVITY_MS2;
 
             const maxAccel = p.spec.maxTurnG * GRAVITY_MS2;
             const accelMag = this.tmpAccel.length();
@@ -920,7 +1395,7 @@ export class BallisticsManager {
 
       // 1. Direct segment vs target sphere check
       for (const t of targets) {
-        const rad = t.hitRadius + (p.spec.kind === 'gun' ? 2.4 : 3.2);
+        const rad = t.hitRadius + (p.spec.kind === 'gun' ? 2.4 : p.spec.kind === 'missile' ? 3.8 : 3.2);
         const dSq = segmentToSphereSq(
           p.prevPosition.x,
           p.prevPosition.y,
@@ -1000,7 +1475,18 @@ export class BallisticsManager {
 
     // Update target lock indicator for guided missiles / HUD
     const best = this.findBestForwardTarget(originPos, this.tmpForward);
-    if (best) {
+    if (this.laserActive && spec.kind === 'missile') {
+      this.lockedTargetPos.copy(this.laserWorldPos);
+      this.lockedTargetDistM = Math.round(originPos.distanceTo(this.laserWorldPos));
+      this.lockedTargetId = null;
+      this.lockProgress = 1;
+      this.missileLockState = 'LOCKED';
+      this.hasLock = true;
+    } else if (best) {
+      if (best.id !== this.lockedTargetId) {
+        this.lockedTargetId = best.id;
+        this.lockProgress = spec.kind === 'missile' ? 0.25 : 0;
+      }
       this.lockedTargetPos.set(
         best.position.x,
         best.position.y + best.centerOffsetY,
@@ -1008,15 +1494,25 @@ export class BallisticsManager {
       );
       this.lockedTargetDistM = Math.round(originPos.distanceTo(this.lockedTargetPos));
       this.hasLock = true;
+      if (spec.kind === 'missile') {
+        this.missileLockState = this.lockProgress >= 1 ? 'LOCKED' : 'ACQ';
+      } else {
+        this.missileLockState = 'NONE';
+      }
     } else if (this.laserActive) {
       this.lockedTargetPos.copy(this.laserWorldPos);
       this.lockedTargetDistM = Math.round(originPos.distanceTo(this.laserWorldPos));
+      this.lockedTargetId = null;
       this.hasLock = true;
+      this.missileLockState = 'NONE';
     } else {
+      this.lockedTargetId = null;
+      this.lockProgress = 0;
       this.hasLock = false;
+      this.missileLockState = spec.kind === 'missile' ? 'SEEK' : 'NONE';
     }
 
-    // For guided missiles, reticle tracks laser or lock point directly
+    // For guided missiles, reticle tracks laser or lock point directly (no unguided bomb marker)
     if (spec.kind === 'missile') {
       if (this.hasLock) {
         this.ccipWorldPos.copy(this.lockedTargetPos);
@@ -1026,11 +1522,7 @@ export class BallisticsManager {
         this.ccipVisible = false;
         this.ccipInRange = false;
       }
-      this.ccipGroup.visible = show3dMarker && this.ccipVisible;
-      if (this.ccipGroup.visible) {
-        this.ccipGroup.position.set(this.ccipWorldPos.x, this.ccipWorldPos.y + 0.3, this.ccipWorldPos.z);
-        this.ccipRingMat.color.setHex(0xff5a1f);
-      }
+      this.ccipGroup.visible = false;
       return;
     }
 
@@ -1242,7 +1734,7 @@ export class BallisticsManager {
 
   public getWeaponsForReplay(
     activeSlotIdx: number,
-    ammoTuple: [number, number, number],
+    ammoTuple: [number, number, number, number],
     camera: THREE.PerspectiveCamera
   ): BallisticsTelemetrySnapshot {
     const clampedIdx = Math.max(0, Math.min(Math.max(0, this.slots.length - 1), activeSlotIdx));
@@ -1253,6 +1745,10 @@ export class BallisticsManager {
     const lockProj = this.hasLock
       ? this.projectToScreen(this.lockedTargetPos, camera)
       : { x: 50, y: 50, visible: false };
+    const replayLockState: MissileLockState =
+      active?.spec.kind === 'missile'
+        ? (this.hasLock ? 'LOCKED' : 'SEEK')
+        : 'NONE';
 
     return {
       activeWeapon: active?.spec.id ?? 'mk82',
@@ -1271,6 +1767,10 @@ export class BallisticsManager {
         ...lockProj,
         distanceM: this.lockedTargetDistM,
       },
+      missileLockState: replayLockState,
+      missileLockProgress: replayLockState === 'LOCKED' ? 1 : 0,
+      flareAmmo: this.flareAmmo,
+      flareMaxAmmo: this.flareMaxAmmo,
     };
   }
 
@@ -1300,6 +1800,10 @@ export class BallisticsManager {
         ...lockProj,
         distanceM: this.lockedTargetDistM,
       },
+      missileLockState: this.missileLockState,
+      missileLockProgress: Math.round(this.lockProgress * 100) / 100,
+      flareAmmo: this.flareAmmo,
+      flareMaxAmmo: this.flareMaxAmmo,
     };
   }
 
@@ -1309,6 +1813,19 @@ export class BallisticsManager {
     }
     this.projectiles = [];
     this.clearReplayProjectiles();
+    for (const f of this.flarePool) {
+      f.active = false;
+      f.group.visible = false;
+    }
+    this.smokeMaxAge.fill(0);
+    this.smokeAlpha.fill(0);
+    this.sparkMaxAge.fill(0);
+    this.sparkAlpha.fill(0);
+    (this.smokePoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    (this.sparkPoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    this.flareBurstRemaining = 0;
+    this.flareBurstTimer = 0;
+    this.flareSalvoCooldown = 0;
     this.muzzleFlashTimer = 0;
     this.leftMuzzleFlash.visible = false;
     this.rightMuzzleFlash.visible = false;
@@ -1317,10 +1834,25 @@ export class BallisticsManager {
     this.laserDot.visible = false;
     this.laserActive = false;
     this.hasLock = false;
+    this.lockedTargetId = null;
+    this.lockProgress = 0;
+    this.missileLockState = 'NONE';
   }
 
   public dispose(): void {
     this.clear();
+    for (const f of this.flarePool) {
+      f.coreMat.dispose();
+      f.haloMat.dispose();
+      this.root.remove(f.group);
+    }
+    this.flarePool = [];
+    this.flareCoreGeo.dispose();
+    this.flareHaloGeo.dispose();
+    this.smokePoints.geometry.dispose();
+    this.smokeMat.dispose();
+    this.sparkPoints.geometry.dispose();
+    this.sparkMat.dispose();
     this.muzzleFlashCoreGeo.dispose();
     this.muzzleFlashConeGeo.dispose();
     this.muzzleFlashFlareGeo.dispose();
@@ -1328,10 +1860,12 @@ export class BallisticsManager {
     this.muzzleFlashConeMat.dispose();
     this.muzzleFlashFlareMat.dispose();
     this.bombBodyGeo.dispose();
+    this.jdamBodyGeo.dispose();
     this.missileBodyGeo.dispose();
     this.tracerGeo.dispose();
     this.flameGeo.dispose();
     this.bombMat.dispose();
+    this.jdamMat.dispose();
     this.missileMat.dispose();
     this.tracer20Mat.dispose();
     this.tracer30Mat.dispose();
