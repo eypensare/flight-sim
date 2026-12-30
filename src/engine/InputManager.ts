@@ -423,7 +423,7 @@ export class InputManager {
 
   private handleMouseDown(e: MouseEvent): void {
     this.callbacks.onUserGesture?.();
-    if (!this.isPlaying) return;
+    if (!this.isPlaying && !this.isReplayActive) return;
 
     if (e.button === 2) {
       e.preventDefault();
@@ -452,7 +452,7 @@ export class InputManager {
   }
 
   private handleWheel(e: WheelEvent): void {
-    if (this.isPlaying) {
+    if (this.isPlaying || this.isReplayActive) {
       e.preventDefault();
       this.callbacks.onWheelZoom?.(e.deltaY);
     }
@@ -519,7 +519,7 @@ export class InputManager {
         }
         return;
       }
-      if ((e.code === 'KeyC' || e.code === 'KeyV') && this.isPlaying) {
+      if ((e.code === 'KeyC' || e.code === 'KeyV') && (this.isPlaying || this.isReplayActive)) {
         this.callbacks.onCycleCamera?.();
         return;
       }
@@ -591,14 +591,16 @@ export class InputManager {
         }
         return;
       }
-      if (e.code === 'KeyP' && this.isPlaying) {
+      if (e.code === 'KeyP') {
         this.callbacks.onToggleReplay?.();
         return;
       }
+      if (e.code === 'Space' && this.isReplayActive) {
+        this.callbacks.onToggleReplayPause?.();
+        return;
+      }
       if (e.code === 'Space' && this.isPlaying) {
-        if (this.isReplayActive) {
-          this.callbacks.onToggleReplayPause?.();
-        } else if (this.platformCategory === 'siha' || this.platformCategory === 'jet') {
+        if (this.platformCategory === 'siha' || this.platformCategory === 'jet') {
           this.callbacks.onDropBomb?.();
         }
         return;
@@ -613,7 +615,7 @@ export class InputManager {
   }
 
   private handleMouseMove(e: MouseEvent): void {
-    if (!this.isPlaying) return;
+    if (!this.isPlaying && !this.isReplayActive) return;
     const dx = clamp(e.movementX, -120, 120);
     const dy = clamp(e.movementY, -120, 120);
     if (this.freeLookHeld) {
