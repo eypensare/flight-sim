@@ -115,6 +115,42 @@ export function JetHud({
   const prevWeaponRef = useRef<WeaponType | undefined>(activeWeaponId);
   const [weaponToast, setWeaponToast] = useState<{ text: string; fading: boolean } | null>(null);
 
+  // Combat reticle feedback (recoil / lock snap / hit-marker ×)
+  const fireSeq = telemetry.combatFeedback?.fireSeq ?? 0;
+  const lockSeq = telemetry.combatFeedback?.lockSeq ?? 0;
+  const hitSeq = telemetry.combatFeedback?.hitSeq ?? 0;
+  const killSeq = telemetry.combatFeedback?.killSeq ?? 0;
+  const prevFireRef = useRef<number>(fireSeq);
+  const prevLockRef = useRef<number>(lockSeq);
+  const prevHitRef = useRef<number>(hitSeq);
+  const [firePulseKey, setFirePulseKey] = useState<number>(0);
+  const [lockPulseKey, setLockPulseKey] = useState<number>(0);
+  const [hitMarker, setHitMarker] = useState<{ id: number; kill: boolean } | null>(null);
+
+  useEffect(() => {
+    if (fireSeq === prevFireRef.current) return;
+    prevFireRef.current = fireSeq;
+    setFirePulseKey(fireSeq);
+    const t = window.setTimeout(() => setFirePulseKey(0), 150);
+    return () => window.clearTimeout(t);
+  }, [fireSeq]);
+
+  useEffect(() => {
+    if (lockSeq === prevLockRef.current) return;
+    prevLockRef.current = lockSeq;
+    setLockPulseKey(lockSeq);
+    const t = window.setTimeout(() => setLockPulseKey(0), 230);
+    return () => window.clearTimeout(t);
+  }, [lockSeq]);
+
+  useEffect(() => {
+    if (hitSeq === prevHitRef.current) return;
+    prevHitRef.current = hitSeq;
+    setHitMarker({ id: hitSeq, kill: killSeq > 0 });
+    const t = window.setTimeout(() => setHitMarker(null), 270);
+    return () => window.clearTimeout(t);
+  }, [hitSeq, killSeq]);
+
   useEffect(() => {
     const prev = prevWeaponRef.current;
     prevWeaponRef.current = activeWeaponId;
@@ -166,9 +202,9 @@ export function JetHud({
   const ccipInRange = Boolean(ac?.ccipScreen?.inRange);
 
   // Stage geometry (~50% center cone on desktop, scaled cleanly on mobile/short landscape)
-  const isCompactViewport = isTouchDevice || viewport.h <= 500;
+  const isCompactViewport = isTouchDevice || viewport.w < 900 || viewport.h < 500;
   const stageW = isCompactViewport
-    ? Math.min(viewport.w * 0.74, viewport.h * 0.72 * (VIEW_W / VIEW_H))
+    ? Math.min(viewport.w * 0.66, viewport.h * 0.70 * (VIEW_W / VIEW_H))
     : Math.min(viewport.w * 0.92, Math.max(500, viewport.w * 0.50));
   const stageH = stageW * (VIEW_H / VIEW_W);
   const centerYPct = 50;
@@ -963,7 +999,12 @@ export function JetHud({
           className="fixed -translate-x-1/2 -translate-y-1/2 pointer-events-none"
           style={{ left: `${ccipX}%`, top: `${ccipY}%` }}
         >
-          <svg viewBox="-20 -20 40 40" className="w-10 h-10 overflow-visible" aria-hidden="true">
+          <svg
+            key={firePulseKey > 0 ? `ccip-r-${firePulseKey}` : 'ccip-idle'}
+            viewBox="-20 -20 40 40"
+            className={`w-10 h-10 overflow-visible ${firePulseKey > 0 ? 'reticle-recoil' : ''}`}
+            aria-hidden="true"
+          >
             {!isTouchDevice && (
               <defs>
                 <filter id="jet-ccip-shadow" x="-25%" y="-25%" width="150%" height="150%">
@@ -1044,7 +1085,12 @@ export function JetHud({
                 const half = lockState === 'LOCKED' ? 15 : 26 - Math.max(0, Math.min(1, lockProgress)) * 11;
                 const corner = 7;
                 return (
-                  <svg viewBox="-32 -32 64 64" className="w-16 h-16 overflow-visible" aria-hidden="true">
+                  <svg
+                    key={lockPulseKey > 0 ? `lk-s-${lockPulseKey}` : 'lk-idle'}
+                    viewBox="-32 -32 64 64"
+                    className={`w-16 h-16 overflow-visible ${lockPulseKey > 0 ? 'reticle-lock-snap' : ''}`}
+                    aria-hidden="true"
+                  >
                     {!isTouchDevice && (
                       <defs>
                         <filter id="jet-lock-shadow" x="-30%" y="-30%" width="160%" height="160%">
@@ -1125,6 +1171,27 @@ export function JetHud({
             </div>
           </div>
         )
+      )}
+
+      {/* Tactical Hit-Marker (×) Flash on Target Hit / Kill */}
+      {hitMarker && (
+        <div
+          key={`hm-${hitMarker.id}`}
+          className="fixed -translate-x-1/2 -translate-y-1/2 pointer-events-none reticle-hit-flash"
+          style={{
+            left: `${ccipVisible && !isMissile ? ccipX : lockScreen?.visible ? lockScreen.x : 50}%`,
+            top: `${ccipVisible && !isMissile ? ccipY : lockScreen?.visible ? lockScreen.y : 50}%`,
+          }}
+        >
+          <svg viewBox="-20 -20 40 40" className="w-11 h-11 overflow-visible" aria-hidden="true">
+            <g stroke={hitMarker.kill ? '#f87171' : HUD_AMBER} strokeWidth="2.2" strokeLinecap="square">
+              <line x1="-13" y1="-13" x2="-5" y2="-5" />
+              <line x1="13" y1="-13" x2="5" y2="-5" />
+              <line x1="-13" y1="13" x2="-5" y2="5" />
+              <line x1="13" y1="13" x2="5" y2="5" />
+            </g>
+          </svg>
+        </div>
       )}
 
       {/* Transient Bottom-Center Weapon Switch Toast */}
