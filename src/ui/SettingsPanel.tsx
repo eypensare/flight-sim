@@ -138,7 +138,7 @@ export function SettingsPanel({
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 px-4 sm:px-5 pt-2 border-b border-[#222933] overflow-x-auto">
+      <div className="flex gap-1 px-4 sm:px-5 pt-2 border-b border-[#222933] overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -161,7 +161,7 @@ export function SettingsPanel({
       </div>
 
       {/* Tab Content */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-5">
+      <div className="flex-1 min-h-0 overflow-y-auto p-5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
         {activeTab === 'drone' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-4">
             {/* Left column */}
