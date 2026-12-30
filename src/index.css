@@ -97,21 +97,37 @@ input[type="range"] {
 }
 
 .replay-export-card {
+  contain: layout paint;
+  will-change: transform, opacity;
+  transform: translateZ(0);
   animation: replayExportCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.replay-infinity-stage {
+  contain: layout paint;
+  transform: translateZ(0);
+}
+
+.replay-progress-fill {
+  transform-origin: left center;
+  will-change: transform;
 }
 
 .replay-infinity-trail {
   stroke-dasharray: 165 835;
+  will-change: stroke-dashoffset;
   animation: replayTrailInfinity 3.2s linear infinite;
 }
 
 .replay-infinity-head {
   stroke-dasharray: 52 948;
+  will-change: stroke-dashoffset;
   animation: replayHeadInfinity 3.2s linear infinite;
 }
 
 .replay-infinity-jet {
   offset-rotate: auto;
+  will-change: offset-distance, transform;
   animation: replayJetInfinity 3.2s linear infinite;
   transform-box: fill-box;
   transform-origin: center;
