@@ -1,12 +1,18 @@
 import React from 'react';
 import {
-  REPLAY_EXPORT_PRESETS,
+  REPLAY_FPS_OPTIONS,
+  REPLAY_RESOLUTION_OPTIONS,
   type CameraMode,
   type ReplayExportFormat,
-  type ReplayExportQuality,
+  type ReplayExportFps,
+  type ReplayExportRange,
+  type ReplayExportResolution,
   type TelemetryData,
 } from '../../engine/types';
 import { ShortcutDock, type ShortcutDockGroup } from './ShortcutDock';
+
+const INFINITY_PATH =
+  'M 110,48 C 132,18 192,18 192,48 C 192,78 132,78 110,48 C 88,18 28,18 28,48 C 28,78 88,78 110,48 Z';
 
 export const OSD_TEXT_STYLE: React.CSSProperties = {
   color: '#fafafa',
@@ -56,15 +62,24 @@ interface BaseHudProps {
   topCenterExtra?: React.ReactNode;
   children?: React.ReactNode;
   bottomLeft?: React.ReactNode;
-  exportQuality: ReplayExportQuality;
+  exportResolution: ReplayExportResolution;
+  exportFps: ReplayExportFps;
   exportFormat: ReplayExportFormat;
-  onChangeExportQuality: (q: ReplayExportQuality) => void;
+  exportRange: ReplayExportRange;
+  onChangeExportResolution: (r: ReplayExportResolution) => void;
+  onChangeExportFps: (fps: ReplayExportFps) => void;
   onChangeExportFormat: (f: ReplayExportFormat) => void;
+  onChangeExportRange: (range: ReplayExportRange) => void;
   onToggleReplayPause: () => void;
   onExitReplay: () => void;
   onSeekReplay: (progress01: number) => void;
   onCycleCamera: () => void;
-  onStartReplayExport: (q: ReplayExportQuality, f: ReplayExportFormat) => void;
+  onStartReplayExport: (
+    resolution: ReplayExportResolution,
+    fps: ReplayExportFps,
+    format: ReplayExportFormat,
+    range: ReplayExportRange
+  ) => void;
   onCancelReplayExport: () => void;
   showShortcuts: boolean;
   onToggleShortcuts: () => void;
@@ -85,10 +100,14 @@ export function BaseHud({
   topCenterExtra,
   children,
   bottomLeft,
-  exportQuality,
+  exportResolution,
+  exportFps,
   exportFormat,
-  onChangeExportQuality,
+  exportRange,
+  onChangeExportResolution,
+  onChangeExportFps,
   onChangeExportFormat,
+  onChangeExportRange,
   onToggleReplayPause,
   onExitReplay,
   onSeekReplay,
@@ -105,9 +124,22 @@ export function BaseHud({
   const cardinal = getCardinal(heading);
   const replay = telemetry.replay;
   const exportState = replay?.exportState;
-  const isRecording = Boolean(exportState?.recording);
+  const exportStatus = exportState?.status ?? 'idle';
+  const isRecording = exportStatus === 'recording' || Boolean(exportState?.recording);
+  const showExportOverlay = isReplay && exportStatus !== 'idle';
   const exportPct = Math.min(100, Math.max(0, Math.round((exportState?.progress ?? 0) * 100)));
+  const isLongReplay = (replay?.durationSec ?? 0) > 30;
+  const effectiveRange: ReplayExportRange = isLongReplay ? exportRange : 'full';
   const blurClass = isTouchDevice ? '' : 'backdrop-blur-md';
+
+  const activeResLabel =
+    REPLAY_RESOLUTION_OPTIONS.find((r) => r.id === (exportState?.resolution ?? exportResolution))
+      ?.label ?? '1080p';
+  const activeFps = exportState?.fps ?? exportFps;
+  const activeFormat = (exportState?.format ?? exportFormat).toUpperCase();
+  const activeRangeLabel =
+    (exportState?.range ?? effectiveRange) === 'last30' ? 'SON 30 SN' : 'TÜM UÇUŞ';
+  const exportSummaryText = `${activeResLabel} · ${activeFps} FPS · ${activeFormat} · ${activeRangeLabel}`;
 
   const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -227,6 +259,248 @@ export function BaseHud({
       {/* CENTER / MODE-SPECIFIC HUD LAYER */}
       {!isGoPro ? children : <div className="flex-1" />}
 
+      {/* ANIMATED TACTICAL REPLAY EXPORT OVERLAY */}
+      {showExportOverlay && exportState && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={`pointer-events-auto absolute inset-0 z-40 flex items-center justify-center p-4 bg-zinc-950/45 ${
+            isTouchDevice ? '' : 'backdrop-blur-[2px]'
+          }`}
+          style={{ textShadow: 'none' }}
+        >
+          <div className="replay-export-card relative w-full max-w-md rounded-md bg-zinc-950/92 border border-white/15 shadow-[0_24px_80px_rgba(0,0,0,0.9)] overflow-hidden backdrop-blur-2xl">
+            {/* Tactical Corner Brackets */}
+            <div
+              className={`pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 ${
+                exportStatus === 'error'
+                  ? 'border-red-500/80'
+                  : exportStatus === 'completed'
+                    ? 'border-emerald-400/85'
+                    : 'border-emerald-400/65'
+              }`}
+            />
+            <div
+              className={`pointer-events-none absolute top-0 right-0 w-3.5 h-3.5 border-t-2 border-r-2 ${
+                exportStatus === 'error'
+                  ? 'border-red-500/80'
+                  : exportStatus === 'completed'
+                    ? 'border-emerald-400/85'
+                    : 'border-emerald-400/65'
+              }`}
+            />
+            <div
+              className={`pointer-events-none absolute bottom-0 left-0 w-3.5 h-3.5 border-b-2 border-l-2 ${
+                exportStatus === 'error'
+                  ? 'border-red-500/80'
+                  : exportStatus === 'completed'
+                    ? 'border-emerald-400/85'
+                    : 'border-emerald-400/65'
+              }`}
+            />
+            <div
+              className={`pointer-events-none absolute bottom-0 right-0 w-3.5 h-3.5 border-b-2 border-r-2 ${
+                exportStatus === 'error'
+                  ? 'border-red-500/80'
+                  : exportStatus === 'completed'
+                    ? 'border-emerald-400/85'
+                    : 'border-emerald-400/65'
+              }`}
+            />
+
+            {/* Top Thin Accent Bar */}
+            <div
+              className={`h-1 w-full ${
+                exportStatus === 'error'
+                  ? 'bg-gradient-to-r from-red-500/80 via-amber-400/60 to-red-500/80'
+                  : exportStatus === 'completed'
+                    ? 'bg-gradient-to-r from-emerald-500 via-emerald-300 to-emerald-500'
+                    : 'bg-gradient-to-r from-emerald-500/40 via-emerald-300/85 to-emerald-500/40'
+              }`}
+            />
+
+            <div className="px-6 py-6 flex flex-col items-center text-center gap-4">
+              {exportStatus === 'recording' && (
+                <>
+                  {/* Pure SVG + CSS Infinity (∞) Jet Animation */}
+                  <div className="relative flex items-center justify-center w-[240px] h-[104px]">
+                    <svg
+                      width="240"
+                      height="104"
+                      viewBox="0 0 220 96"
+                      className="overflow-visible"
+                      aria-hidden="true"
+                    >
+                      <defs>
+                        <filter id="replayJetGlow" x="-40%" y="-40%" width="180%" height="180%">
+                          <feGaussianBlur stdDeviation="2.6" result="blur" />
+                          <feMerge>
+                            <feMergeNode in="blur" />
+                            <feMergeNode in="SourceGraphic" />
+                          </feMerge>
+                        </filter>
+                      </defs>
+                      {/* Base dotted tactical route */}
+                      <path
+                        d={INFINITY_PATH}
+                        fill="none"
+                        stroke="rgba(255,255,255,0.12)"
+                        strokeWidth="1.6"
+                        strokeDasharray="4 6"
+                      />
+                      {/* Glowing emerald contrail */}
+                      <path
+                        d={INFINITY_PATH}
+                        pathLength={1000}
+                        fill="none"
+                        stroke="#34d399"
+                        strokeWidth="2.8"
+                        strokeLinecap="round"
+                        opacity="0.7"
+                        filter="url(#replayJetGlow)"
+                        className="replay-infinity-trail"
+                      />
+                      {/* Crisp bright leading tip */}
+                      <path
+                        d={INFINITY_PATH}
+                        pathLength={1000}
+                        fill="none"
+                        stroke="#ecfdf5"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        className="replay-infinity-head"
+                      />
+                      {/* Swept-wing mini jet following the infinity path */}
+                      <g
+                        className="replay-infinity-jet"
+                        style={{ offsetPath: `path('${INFINITY_PATH}')` }}
+                      >
+                        <circle cx="-10" cy="0" r="2.2" fill="#fbbf24" opacity="0.95" />
+                        <path
+                          d="M 11,0 L 3,-2.2 L -4,-8.5 L -6.5,-8.5 L -3.5,-2 L -9.5,-1.5 L -11,-4.2 L -12.5,-4.2 L -11,0 L -12.5,4.2 L -11,4.2 L -9.5,1.5 L -3.5,2 L -6.5,8.5 L -4,8.5 L 3,2.2 Z"
+                          fill="#f8fafc"
+                          stroke="#34d399"
+                          strokeWidth="0.6"
+                          filter="url(#replayJetGlow)"
+                        />
+                      </g>
+                    </svg>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="font-mono text-sm font-bold tracking-[0.2em] uppercase text-white">
+                      VİDEO HAZIRLANIYOR...
+                    </div>
+                    <div className="font-mono text-[11px] tracking-[0.14em] text-emerald-300/90">
+                      {exportState.stageLabel ?? 'Kareler işleniyor'}
+                    </div>
+                  </div>
+
+                  {/* Large Live Percentage + Smooth Thin Progress Bar */}
+                  <div className="w-full space-y-2">
+                    <div className="font-mono text-4xl font-bold tabular-nums leading-none text-white">
+                      %{exportPct}
+                    </div>
+                    <div className="relative w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 via-emerald-300 to-white transition-[width] duration-150 ease-out"
+                        style={{ width: `${exportPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Summary Info Line */}
+                  <div className="w-full px-3 py-1.5 rounded-sm bg-white/[0.04] border border-white/10 font-mono text-[11px] tracking-[0.14em] uppercase text-zinc-300 tabular-nums">
+                    {exportSummaryText}
+                  </div>
+
+                  {/* Optional Hardware Fallback Notice */}
+                  {exportState.fallbackNotice && (
+                    <div className="w-full px-3 py-1.5 rounded-sm bg-amber-500/12 border border-amber-400/35 font-mono text-[10px] tracking-[0.1em] text-amber-200 leading-relaxed">
+                      {exportState.fallbackNotice}
+                    </div>
+                  )}
+
+                  {/* Prominent Cancel Button */}
+                  <button
+                    type="button"
+                    onClick={onCancelReplayExport}
+                    className="w-full py-2.5 px-4 rounded-sm bg-white/[0.06] hover:bg-red-500/20 border border-white/15 hover:border-red-400/50 text-zinc-200 hover:text-red-100 font-mono text-xs font-bold tracking-[0.18em] uppercase flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <span>İPTAL</span>
+                    <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] text-zinc-300 tracking-wider">
+                      ESC
+                    </span>
+                  </button>
+                </>
+              )}
+
+              {exportStatus === 'completed' && (
+                <>
+                  <div className="flex items-center justify-center w-20 h-20">
+                    <svg width="80" height="80" viewBox="0 0 80 80" aria-hidden="true">
+                      <circle
+                        cx="40"
+                        cy="40"
+                        r="28"
+                        fill="rgba(16,185,129,0.1)"
+                        stroke="#34d399"
+                        strokeWidth="2.5"
+                        className="replay-check-ring"
+                      />
+                      <path
+                        d="M 27 41 L 36 50 L 54 31"
+                        fill="none"
+                        stroke="#ecfdf5"
+                        strokeWidth="3.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="replay-check-tick"
+                      />
+                    </svg>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="font-mono text-base font-bold tracking-[0.2em] uppercase text-emerald-300">
+                      VİDEO İNDİRİLDİ
+                    </div>
+                    <div className="font-mono text-[11px] tracking-[0.14em] text-zinc-400">
+                      Dosya tarayıcı indirilenler klasörüne kaydedildi
+                    </div>
+                  </div>
+
+                  <div className="w-full px-3 py-1.5 rounded-sm bg-emerald-500/10 border border-emerald-400/25 font-mono text-[11px] tracking-[0.14em] uppercase text-emerald-100 tabular-nums">
+                    {exportSummaryText}
+                  </div>
+                </>
+              )}
+
+              {exportStatus === 'error' && (
+                <>
+                  <div className="flex items-center justify-center w-14 h-14 rounded-full bg-red-500/12 border border-red-400/40 font-mono text-2xl font-bold text-red-400">
+                    !
+                  </div>
+                  <div className="space-y-1">
+                    <div className="font-mono text-sm font-bold tracking-[0.2em] uppercase text-red-300">
+                      DIŞA AKTARMA HATASI
+                    </div>
+                    <div className="font-mono text-[11px] tracking-[0.08em] text-zinc-300 leading-relaxed">
+                      {exportState.error ?? 'Video dışa aktarılırken beklenmeyen bir hata oluştu.'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onCancelReplayExport}
+                    className="w-full py-2.5 px-4 rounded-sm bg-white/[0.08] hover:bg-white/15 border border-white/15 text-zinc-100 font-mono text-xs font-bold tracking-[0.18em] uppercase transition cursor-pointer"
+                  >
+                    KAPAT
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* BOTTOM BAR */}
       {isReplay ? (
         <div
@@ -271,25 +545,52 @@ export function BaseHud({
 
           <div className="flex items-center gap-1.5 shrink-0 border-l border-white/10 pl-2">
             <select
+              aria-label="Kayıt aralığı"
+              value={effectiveRange}
+              disabled={isRecording}
+              onChange={(e) => onChangeExportRange(e.target.value as ReplayExportRange)}
+              className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer disabled:opacity-50"
+            >
+              <option value="full" className="bg-[#09090b]">TÜM UÇUŞ</option>
+              <option value="last30" disabled={!isLongReplay} className="bg-[#09090b]">
+                SON 30 SN
+              </option>
+            </select>
+            <select
               aria-label="Video formatı"
               value={exportFormat}
               disabled={isRecording}
               onChange={(e) => onChangeExportFormat(e.target.value as ReplayExportFormat)}
-              className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer"
+              className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer disabled:opacity-50"
             >
               <option value="mp4" className="bg-[#09090b]">MP4</option>
               <option value="webm" className="bg-[#09090b]">WEBM</option>
             </select>
             <select
-              aria-label="Video kayıt kalitesi"
-              value={exportQuality}
+              aria-label="Video çözünürlüğü"
+              value={exportResolution}
               disabled={isRecording}
-              onChange={(e) => onChangeExportQuality(e.target.value as ReplayExportQuality)}
-              className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] text-zinc-100 cursor-pointer"
+              onChange={(e) =>
+                onChangeExportResolution(e.target.value as ReplayExportResolution)
+              }
+              className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer disabled:opacity-50"
             >
-              {REPLAY_EXPORT_PRESETS.map((p) => (
-                <option key={p.id} value={p.id} className="bg-[#09090b]">
-                  {p.label}
+              {REPLAY_RESOLUTION_OPTIONS.map((r) => (
+                <option key={r.id} value={r.id} className="bg-[#09090b]">
+                  {r.label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Video FPS"
+              value={exportFps}
+              disabled={isRecording}
+              onChange={(e) => onChangeExportFps(Number(e.target.value) as ReplayExportFps)}
+              className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer disabled:opacity-50"
+            >
+              {REPLAY_FPS_OPTIONS.map((fps) => (
+                <option key={fps} value={fps} className="bg-[#09090b]">
+                  {fps} FPS
                 </option>
               ))}
             </select>
@@ -305,7 +606,14 @@ export function BaseHud({
             ) : (
               <button
                 type="button"
-                onClick={() => onStartReplayExport(exportQuality, exportFormat)}
+                onClick={() =>
+                  onStartReplayExport(
+                    exportResolution,
+                    exportFps,
+                    exportFormat,
+                    effectiveRange
+                  )
+                }
                 className="px-2 py-1 rounded-md bg-white/[0.08] hover:bg-white/20 border border-white/20 font-semibold text-[11px] tracking-wider text-zinc-100 cursor-pointer shrink-0"
               >
                 VİDEOYU İNDİR
@@ -318,7 +626,7 @@ export function BaseHud({
             onClick={onExitReplay}
             className="px-2 py-1 rounded-md bg-zinc-100 text-zinc-950 hover:bg-white font-semibold text-[11px] tracking-wider cursor-pointer shrink-0"
           >
-            P / ESC: UÇUŞA DÖN
+            {replay.enteredFromCrash ? 'P / ESC: KAZA EKRANINA DÖN' : 'P / ESC: UÇUŞA DÖN'}
           </button>
         </div>
       ) : (
