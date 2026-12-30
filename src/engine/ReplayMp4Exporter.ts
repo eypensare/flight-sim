@@ -12,7 +12,7 @@ export interface OfflineMp4ExportParams {
   aircraftId?: AircraftId;
   explosions: ReplayExplosionEvent[];
   gunshots?: Array<{ time: number; caliber: '20mm' | '30mm' }>;
-  missileLaunches?: Array<{ time: number }>;
+  missileLaunches?: Array<{ time: number; weaponId?: 'hellfire' | 'maverick' }>;
   audioEngine: AudioEngine;
   sampleAudioTimeline: (stepSec: number) => OfflineReplayAudioSample[];
   renderFrameAt: (timeSec: number, dt: number, frameExplosions: ReplayExplosionEvent[]) => void;
