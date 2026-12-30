@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertTriangle, Crosshair, Home, Play, RotateCcw, Settings } from 'lucide-react';
+import { AlertTriangle, Crosshair, Film, Home, Play, RotateCcw, Settings } from 'lucide-react';
 import {
   AIRCRAFT_CATALOG,
   type FlightMode,
@@ -30,6 +30,7 @@ interface PauseOverlayProps {
   onResume: () => void;
   onRestart: () => void;
   onReturnToMenu: () => void;
+  onStartReplay?: () => void;
   customDroneName: string | null;
   isDroneModelLoading: boolean;
   droneModelError: string | null;
@@ -93,6 +94,7 @@ export function PauseOverlay({
   onResume,
   onRestart,
   onReturnToMenu,
+  onStartReplay,
   customDroneName,
   isDroneModelLoading,
   droneModelError,
@@ -413,6 +415,36 @@ export function PauseOverlay({
                   R
                 </span>
               </button>
+              {isCrashed && (() => {
+                const canReplay = Boolean(
+                  telemetry.replay?.hasFrames ?? (telemetry.replay?.durationSec ?? 0) > 0
+                );
+                return (
+                  <button
+                    type="button"
+                    disabled={!canReplay}
+                    onClick={() => canReplay && onStartReplay?.()}
+                    title={canReplay ? 'Uçuş ve kaza anını tekrar izle (P)' : 'Yeterli tekrar kaydı yok'}
+                    className={`w-full py-2.5 px-4 rounded-sm border font-mono text-xs font-bold tracking-[0.16em] uppercase flex items-center justify-center gap-2 transition-all duration-200 ${
+                      canReplay
+                        ? 'bg-red-500/15 hover:bg-red-500/25 border-red-400/45 text-red-100 hover:text-white cursor-pointer shadow-[0_0_20px_rgba(239,68,68,0.12)] hover:scale-[1.01] active:scale-[0.99]'
+                        : 'bg-white/[0.02] border-white/10 text-zinc-500 opacity-50 cursor-not-allowed'
+                    }`}
+                  >
+                    <Film className="w-3.5 h-3.5" />
+                    <span>Tekrar İzle</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] tracking-wider ${
+                        canReplay
+                          ? 'bg-red-400/20 text-red-100 border border-red-400/30'
+                          : 'bg-white/5 text-zinc-500 border border-white/10'
+                      }`}
+                    >
+                      P
+                    </span>
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={onReturnToMenu}
