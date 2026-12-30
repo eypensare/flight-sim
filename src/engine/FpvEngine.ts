@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { loadMap as loadMapAsset } from './MapLoader';
 import { createDroneModel, type DroneModelHandle } from './DroneModelLoader';
 import { InputManager, type ControlInput } from './InputManager';
-import { AudioEngine } from './AudioEngine';
+import { AudioEngine, type WeaponSoundType } from './AudioEngine';
 import { PhysicsWorld } from './PhysicsWorld';
 import { DroneController } from './DroneController';
 import { FixedWingPhysics } from './FixedWingPhysics';
@@ -438,6 +438,7 @@ export class FpvEngine {
     this.droneModel.root.visible = false;
     this.scene.add(this.droneModel.root);
 
+    void this.audio.prebakeWeaponSounds();
     await this.loadMap({ kind: 'preset', id: 'military_valley' });
     if (this.disposed) return;
 
@@ -451,8 +452,8 @@ export class FpvEngine {
         if (this.platformCategory === 'jet' && this.difficulty === 'realistic' && impactSpeed > 18) {
           const pose = this.physics.getDronePose();
           this.kamikaze.triggerExplosionVisual(pose.position.x, pose.position.y, pose.position.z, 1.25);
-          this.audio.playExplosionSound(1.1);
-          this.replay.recordExplosion(pose.position.x, pose.position.y, pose.position.z, 1.25);
+          this.audio.playWeaponSound('explosion_kamikaze', 1.1);
+          this.replay.recordExplosion(pose.position.x, pose.position.y, pose.position.z, 1.25, 'explosion_kamikaze');
           this.audio.silenceAll();
           this.controller.setMotorsArmed(false);
           this.setPhase('crashed');
@@ -819,8 +820,8 @@ export class FpvEngine {
     const pose = this.physics.getDronePose();
     this.kamikazeDronesRemaining = Math.max(0, this.kamikazeDronesRemaining - 1);
     this.kamikaze.triggerExplosionVisual(pose.position.x, pose.position.y, pose.position.z, 1.0);
-    this.replay.recordExplosion(pose.position.x, pose.position.y, pose.position.z, 1.0);
-    this.audio.playExplosionSound(0.95);
+    this.replay.recordExplosion(pose.position.x, pose.position.y, pose.position.z, 1.0, 'explosion_kamikaze');
+    this.audio.playWeaponSound('explosion_kamikaze', 0.95);
     this.cameraShake = 1.3;
     this.controller.setMotorsArmed(false);
     if (this.droneModel) {
@@ -890,6 +891,8 @@ export class FpvEngine {
 
     this.audio.unlock();
     this.teardownActiveSession();
+    await this.audio.prebakeWeaponSounds();
+    if (this.disposed) return;
 
     if (difficultyOrFlightMode === 'easy' || difficultyOrFlightMode === 'realistic') {
       this.difficulty = difficultyOrFlightMode;
@@ -1166,16 +1169,18 @@ export class FpvEngine {
       }
       const first = firedList[0];
       if (first.spec.kind === 'gun') {
-        this.audio.playGunshot(first.spec.id === 'gun_30mm' ? '30mm' : '20mm');
+        this.audio.playWeaponSound(first.spec.id === 'gun_30mm' ? 'gun_30mm' : 'gun_20mm');
       } else if (first.spec.kind === 'missile') {
-        this.audio.playMissileLaunch();
+        this.audio.playWeaponSound(
+          first.spec.id === 'maverick' ? 'missile_launch_heavy' : 'missile_launch_light'
+        );
         this.statusBanner = `${first.spec.label.toUpperCase()} ATEŞLENDİ`;
         this.statusBannerTimer = 1.4;
         this.emitTelemetryNow();
       } else {
         this.statusBanner = `${first.spec.label.toUpperCase()} BIRAKILDI`;
         this.statusBannerTimer = 1.4;
-        this.audio.playImpact(0.28);
+        this.audio.playWeaponSound('bomb_release', 0.75);
         this.emitTelemetryNow();
       }
     }
@@ -1187,6 +1192,7 @@ export class FpvEngine {
     const drop = this.kamikaze.dropBomb(pose.position, pose.linvel);
     if (drop) {
       this.replay.recordBombDrop(drop.x, drop.y, drop.z, drop.vx, drop.vy, drop.vz);
+      this.audio.playWeaponSound('bomb_release', 0.55);
       this.statusBanner = 'MÜHİMMAT BIRAKILDI';
       this.statusBannerTimer = 1.2;
       this.emitTelemetryNow();
@@ -1406,8 +1412,11 @@ export class FpvEngine {
       }
     }
     const missileLaunches = projEvents
-      .filter((p) => p.weaponId === 'hellfire' || p.weaponId === 'maverick')
-      .map((p) => ({ time: p.time }));
+      .filter(
+        (p): p is typeof p & { weaponId: 'hellfire' | 'maverick' } =>
+          p.weaponId === 'hellfire' || p.weaponId === 'maverick'
+      )
+      .map((p) => ({ time: p.time, weaponId: p.weaponId }));
     let prevEventT = -0.0001;
 
     this.statusBanner = `MP4 İŞLENİYOR · ${preset.id.toUpperCase()}`;
@@ -2194,6 +2203,9 @@ export class FpvEngine {
           this.droneModel?.clearTrails();
         }
         const droppedBombs = this.replay.getBombDropEventsInWindow(prevReplayTime, nextReplayTime);
+        if (droppedBombs.length > 0) {
+          this.audio.playWeaponSound('bomb_release', 0.55);
+        }
         for (const bd of droppedBombs) {
           this.kamikaze.triggerReplayBombVisual(bd.x, bd.y, bd.z, bd.vx, bd.vy, bd.vz);
         }
@@ -2206,16 +2218,20 @@ export class FpvEngine {
           if (pe.weaponId === 'gun_20mm' || pe.weaponId === 'gun_30mm') {
             if (Math.abs(pe.time - this.lastReplayGunshotTime) >= 0.012) {
               this.lastReplayGunshotTime = pe.time;
-              this.audio.playGunshot(pe.weaponId === 'gun_30mm' ? '30mm' : '20mm');
+              this.audio.playWeaponSound(pe.weaponId);
             }
           } else if (pe.weaponId === 'hellfire' || pe.weaponId === 'maverick') {
-            this.audio.playMissileLaunch();
+            this.audio.playWeaponSound(
+              pe.weaponId === 'maverick' ? 'missile_launch_heavy' : 'missile_launch_light'
+            );
+          } else if (pe.weaponId === 'mk82' || pe.weaponId === 'gbu12') {
+            this.audio.playWeaponSound('bomb_release', 0.65);
           }
         }
         const crossed = this.replay.getExplosionEventsInWindow(prevReplayTime, nextReplayTime);
         for (const ev of crossed) {
           this.kamikaze.triggerExplosionVisual(ev.x, ev.y, ev.z, ev.scale);
-          this.audio.playExplosionSound(ev.scale);
+          this.audio.playWeaponSound(ev.soundType ?? 'explosion_bomb', ev.scale);
         }
       }
 
@@ -2424,8 +2440,16 @@ export class FpvEngine {
               : res.destroyedNow > 0
                 ? Math.max(0.9, distIntensity)
                 : distIntensity * 0.72;
-          this.audio.playExplosionSound(scale);
-          this.replay.recordExplosion(res.hitPos.x, res.hitPos.y, res.hitPos.z, scale);
+          const soundType: WeaponSoundType =
+            spec.kind === 'bomb'
+              ? 'explosion_bomb'
+              : spec.kind === 'missile'
+                ? 'explosion_missile'
+                : res.destroyedNow > 0
+                  ? 'explosion_missile'
+                  : 'impact_cannon';
+          this.audio.playWeaponSound(soundType, scale);
+          this.replay.recordExplosion(res.hitPos.x, res.hitPos.y, res.hitPos.z, scale, soundType);
           this.cameraShake = Math.max(
             this.cameraShake,
             res.destroyedNow > 0 ? 0.95 : spec.kind === 'gun' ? 0.14 : 0.42
@@ -2494,8 +2518,8 @@ export class FpvEngine {
         this.kamikazeDronesRemaining = Math.max(0, this.kamikazeDronesRemaining - 1);
         this.cameraShake = 1.65;
         this.slowMoTimer = 0.25;
-        this.audio.playExplosionSound(hitScale);
-        this.replay.recordExplosion(hit.hitPos.x, hit.hitPos.y, hit.hitPos.z, hitScale);
+        this.audio.playWeaponSound('explosion_kamikaze', hitScale);
+        this.replay.recordExplosion(hit.hitPos.x, hit.hitPos.y, hit.hitPos.z, hitScale, 'explosion_kamikaze');
         this.controller.setMotorsArmed(false);
         if (this.droneModel) {
           this.droneModel.root.visible = false;
@@ -2552,8 +2576,8 @@ export class FpvEngine {
           const distToDrone = pose.position.distanceTo(imp.hitPos);
           const distIntensity = clamp(1.15 - distToDrone / 240, 0.45, 1.15);
           const expScale = imp.destroyedNow > 0 ? Math.max(0.85, distIntensity) : distIntensity * 0.75;
-          this.audio.playExplosionSound(expScale);
-          this.replay.recordExplosion(imp.hitPos.x, imp.hitPos.y, imp.hitPos.z, expScale);
+          this.audio.playWeaponSound('explosion_bomb', expScale);
+          this.replay.recordExplosion(imp.hitPos.x, imp.hitPos.y, imp.hitPos.z, expScale, 'explosion_bomb');
           this.cameraShake = Math.max(
             this.cameraShake,
             imp.destroyedNow > 0 ? 1.15 : 0.55
