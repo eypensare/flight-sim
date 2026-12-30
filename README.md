@@ -1,21 +1,19 @@
 ﻿# Flight Simulator (FPV-Drone)
 
-Web tabanlı 3D FPV Drone, SİHA ve Savaş Uçağı (F-16C, F-22A, A-10C) uçuş simülatörü.
+Browser-based 3D FPV Drone, UCAV, and Fighter Jet (F-16C, F-22A, A-10C) flight simulator.
 
-## Canlı Demo
+## Live Demo
 https://eypensare.github.io/flight-sim/
 
-## Özellikler
-- **Hava Araçları:** FPV Drone, Kamikaze, SİHA (MQ-9) ve Jetler (F-16C, F-22A, A-10C)
-- **HUD & Sistemler:** Jet HUD, Blackbox kaza ekranı, SİHA 3B hologram hedef oku, sinematik HUD gizleme (F1/Y)
-- **Mobil & PWA:** Dokunmatik sanal joystickler, tam ekran desteği ve yatay ekran kilidi
-- **Replay:** Anlık tekrar oynatma ve video dışa aktarma
+## Features
+- **Aircraft:** FPV Drone, Kamikaze, UCAV (MQ-9), and Fighter Jets (F-16C, F-22A, A-10C)
+- **HUD & Systems:** Jet HUD, Blackbox crash screen, UCAV 3D hologram target arrow, cinematic HUD toggle (F1/Y)
+- **Mobile & PWA:** Touch virtual joysticks, fullscreen support, and landscape orientation lock
+- **Replay:** Instant replay playback and video export
 
-## Teknolojiler
+## Tech Stack
 React, TypeScript, Vite, Three.js, Rapier3D, Tailwind CSS
 
-## Lisans & Üçüncü Taraf Varlıklar
-- **Kaynak Kod:** Bu projenin kaynak kodları **GNU GPL v3.0** lisansı altında sunulmaktadır. Ayrıntılar için [LICENSE](./LICENSE) dosyasına bakın.
-- **3B Modeller & Medya Varlıkları:** `public/` dizinindeki üçüncü taraf 3B modeller ve medya varlıkları kendi orijinal üreticilerine ve lisanslarına tabidir. Ayrıntılar için [THIRD_PARTY_ASSETS.md](./THIRD_PARTY_ASSETS.md) dosyasını inceleyin.
-
-
+## License & Third-Party Assets
+- **Source Code:** The source code of this project is licensed under the **GNU GPL v3.0** license. See [LICENSE](./LICENSE) for details.
+- **3D Models & Media Assets:** Third-party 3D models and media assets under `public/` belong to their original creators and remain subject to their respective licenses. See [THIRD_PARTY_ASSETS.md](./THIRD_PARTY_ASSETS.md) for details.
