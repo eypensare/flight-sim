@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Settings } from 'lucide-react';
 import {
   REPLAY_FPS_OPTIONS,
   REPLAY_RESOLUTION_OPTIONS,
@@ -105,6 +106,7 @@ interface BaseHudProps {
   onExitReplay: () => void;
   onSeekReplay: (progress01: number) => void;
   onCycleCamera: () => void;
+  onToggleHud: () => void;
   onStartReplayExport: (
     resolution: ReplayExportResolution,
     fps: ReplayExportFps,
@@ -145,6 +147,7 @@ export function BaseHud({
   onExitReplay,
   onSeekReplay,
   onCycleCamera,
+  onToggleHud,
   onStartReplayExport,
   onCancelReplayExport,
   showShortcuts,
@@ -172,6 +175,8 @@ export function BaseHud({
   const effectiveRange: ReplayExportRange =
     exportRange === 'custom' ? 'custom' : isLongReplay ? exportRange : 'full';
   const blurClass = isTouchDevice || showExportOverlay ? '' : 'backdrop-blur-md';
+  const isHudHidden = Boolean(telemetry.hudHidden);
+  const hideFlightHud = isGoPro || isHudHidden;
 
   const timelineTrackRef = useRef<HTMLDivElement | null>(null);
   const wasPlayingBeforeDragRef = useRef<boolean>(false);
@@ -179,6 +184,46 @@ export function BaseHud({
   const activeDragRef = useRef<'in' | 'out' | 'playhead' | null>(null);
   const latestTrimRef = useRef<{ inP: number; outP: number }>({ inP: trimIn, outP: trimOut });
   latestTrimRef.current = { inP: trimIn, outP: trimOut };
+
+  const [showExportPopover, setShowExportPopover] = useState<boolean>(false);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const popoverBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!isReplay || isRecording) {
+      setShowExportPopover(false);
+    }
+  }, [isReplay, isRecording]);
+
+  useEffect(() => {
+    if (!showExportPopover) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        (popoverRef.current?.contains(target) || popoverBtnRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setShowExportPopover(false);
+    };
+    const handleKeyDownCapture = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setShowExportPopover(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDownCapture, true);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDownCapture, true);
+    };
+  }, [showExportPopover]);
+
+  const selectedResLabel =
+    REPLAY_RESOLUTION_OPTIONS.find((r) => r.id === exportResolution)?.label ?? '1080p';
 
   const activeResLabel =
     REPLAY_RESOLUTION_OPTIONS.find((r) => r.id === (exportState?.resolution ?? exportResolution))
@@ -301,10 +346,11 @@ export function BaseHud({
       <div className="flex items-start justify-between text-xs sm:text-sm tracking-wider">
         <div className="flex flex-col gap-1.5">
           {isReplay && (
-            <div className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#09090b]/80 border border-white/10 ${blurClass}`}>
+            <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#09090b]/88 border border-white/12 shadow-[0_8px_28px_rgba(0,0,0,0.55)] ${blurClass}`}>
               {replay.paused ? (
-                <span className="text-zinc-200 font-bold text-xs tracking-[0.16em]">
-                  ❚❚ REPLAY DURAKLATILDI
+                <span className="inline-flex items-center gap-1.5 text-amber-200 font-bold text-xs tracking-[0.16em]">
+                  <span className="inline-block h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.85)]" />
+                  REPLAY DURAKLATILDI
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 text-white font-bold text-xs tracking-[0.18em]">
@@ -312,13 +358,18 @@ export function BaseHud({
                   REPLAY
                 </span>
               )}
-              <span className="px-1.5 py-0.5 rounded bg-white/15 text-[10px] tracking-wider text-slate-100">
+              <span className="px-1.5 py-0.5 rounded-md bg-white/10 border border-white/10 text-[10px] font-semibold tracking-wider text-zinc-100">
                 {camLabel}
               </span>
+              {isHudHidden && !isGoPro && (
+                <span className="px-1.5 py-0.5 rounded-md bg-zinc-800/90 border border-white/10 text-[10px] font-semibold tracking-wider text-zinc-300">
+                  HUD KAPALI
+                </span>
+              )}
             </div>
           )}
 
-          {!isGoPro && !minimalCorners && (
+          {!hideFlightHud && !minimalCorners && (
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`px-1.5 py-0.5 rounded-[3px] border text-[11px] font-bold ${accentTagClass}`}>
@@ -349,13 +400,14 @@ export function BaseHud({
 
         {/* Top-Center */}
         <div className="flex flex-col items-center gap-1.5">
-          {!isGoPro && !minimalCorners && (
+          {!hideFlightHud && !minimalCorners && (
             <div className={`px-2.5 py-0.5 rounded-md bg-zinc-950/65 border border-white/15 text-sm sm:text-base font-bold tracking-[0.16em] ${blurClass}`}>
               {formatFlightTime(telemetry.flightTimeSec)}
             </div>
           )}
-          {topCenterExtra}
-          {telemetry.statusBanner &&
+          {!hideFlightHud && topCenterExtra}
+          {!hideFlightHud &&
+            telemetry.statusBanner &&
             (minimalCorners ? (
               !telemetry.statusBanner.startsWith('SİLAH:') && (
                 <div
@@ -370,7 +422,7 @@ export function BaseHud({
                 &gt;&gt; {telemetry.statusBanner} &lt;&lt;
               </div>
             ))}
-          {!isGoPro &&
+          {!hideFlightHud &&
             canLockPointer &&
             (minimalCorners ? (
               <div
@@ -388,7 +440,7 @@ export function BaseHud({
 
         {/* Top-Right Compass */}
         <div className="text-right text-xs sm:text-sm tracking-widest min-w-[74px]">
-          {!isGoPro && !hideTopRightCompass && (
+          {!hideFlightHud && !hideTopRightCompass && (
             <div className={`inline-block px-2.5 py-0.5 rounded-md bg-zinc-950/65 border border-white/15 font-semibold ${blurClass}`}>
               <span className="tabular-nums">{String(heading).padStart(3, '0')}°</span>{' '}
               <span className="text-zinc-200">{cardinal}</span>
@@ -398,7 +450,7 @@ export function BaseHud({
       </div>
 
       {/* CENTER / MODE-SPECIFIC HUD LAYER */}
-      {!isGoPro ? children : <div className="flex-1" />}
+      {!hideFlightHud ? children : <div className="flex-1" />}
 
       {/* ANIMATED TACTICAL REPLAY EXPORT OVERLAY (Zero Backdrop-Blur for Max 4K Performance) */}
       {showExportOverlay && exportState && (
@@ -642,224 +694,306 @@ export function BaseHud({
         </div>
       )}
 
-      {/* BOTTOM BAR */}
+      {/* BOTTOM BAR — SPACIOUS 2-TIER TACTICAL REPLAY DOCK */}
       {isReplay ? (
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`pointer-events-auto relative mx-auto w-full max-w-[96vw] xl:max-w-6xl rounded-lg bg-[#09090b]/88 border border-white/10 px-3 py-2 shadow-2xl flex flex-wrap lg:flex-nowrap items-center gap-2 text-xs whitespace-nowrap ${blurClass}`}
+          className={`pointer-events-auto relative mx-auto w-[min(880px,94vw)] rounded-xl bg-[#09090b]/88 border border-white/12 px-4 py-3 shadow-[0_20px_60px_rgba(0,0,0,0.85)] flex flex-col gap-2.5 text-xs ${blurClass}`}
           style={{ textShadow: 'none' }}
         >
-          <button
-            type="button"
-            onClick={onToggleReplayPause}
-            className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/10 font-semibold text-[11px] tracking-wider text-white transition cursor-pointer shrink-0"
-          >
-            {replay.paused ? '▶ OYNAT' : '❚❚ DURAKLAT'}
-          </button>
-
-          <div className="flex items-center gap-1.5 tabular-nums text-[11px] shrink-0">
-            <span className="text-white font-semibold">
+          {/* Row 1: Full-Width Dual-Handle IN/OUT Trim Timeline */}
+          <div className="flex items-center gap-3 w-full">
+            <span className="font-mono text-xs font-semibold tabular-nums text-white min-w-[44px] shrink-0">
               {formatClipSec(replay.currentTimeSec)}
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-400/30 text-[10px] text-emerald-200 tracking-tight">
-              {formatClipSec(trimStartSec)} – {formatClipSec(trimEndSec)} ({clipDurSec.toFixed(1)}s)
+
+            <div
+              ref={timelineTrackRef}
+              onPointerDown={(e) => startDrag(e, 'playhead')}
+              onPointerMove={handleDragMove}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
+              role="slider"
+              aria-label="Tekrar zaman çizelgesi ve kırpma"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(playhead * 100)}
+              className={`relative flex-1 min-w-[120px] h-6 flex items-center select-none touch-none ${
+                isRecording ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+              }`}
+            >
+              {/* Base track */}
+              <div className="relative w-full h-3 rounded-sm bg-white/10 overflow-hidden">
+                {/* Dimmed trimmed-out left region */}
+                <div
+                  className="absolute inset-y-0 left-0 bg-zinc-950/80"
+                  style={{ width: `${trimIn * 100}%` }}
+                />
+                {/* Dimmed trimmed-out right region */}
+                <div
+                  className="absolute inset-y-0 right-0 bg-zinc-950/80"
+                  style={{ width: `${(1 - trimOut) * 100}%` }}
+                />
+                {/* Highlighted active IN-OUT region */}
+                <div
+                  className="absolute inset-y-0 bg-emerald-500/25 border-y border-emerald-400/70"
+                  style={{
+                    left: `${trimIn * 100}%`,
+                    width: `${Math.max(0, (trimOut - trimIn) * 100)}%`,
+                  }}
+                />
+                {/* Active played fill inside IN..playhead */}
+                <div
+                  className="absolute inset-y-0 bg-emerald-400/80"
+                  style={{
+                    left: `${trimIn * 100}%`,
+                    width: `${Math.max(0, Math.min(trimOut, Math.max(trimIn, playhead)) - trimIn) * 100}%`,
+                  }}
+                />
+              </div>
+
+              {/* Playhead cursor */}
+              <div
+                className="pointer-events-none absolute top-0.5 bottom-0.5 w-0.5 bg-white shadow-[0_0_6px_rgba(255,255,255,0.95)] z-20 -translate-x-1/2"
+                style={{ left: `${Math.min(trimOut, Math.max(trimIn, playhead)) * 100}%` }}
+              />
+
+              {/* IN Trim Handle (Emerald) */}
+              <button
+                type="button"
+                aria-label="Başlangıç kırpma tutamacı (IN)"
+                disabled={isRecording}
+                onPointerDown={(e) => startDrag(e, 'in')}
+                onPointerMove={handleDragMove}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                className={`absolute top-0 bottom-0 w-3 -translate-x-1/2 rounded-l-sm bg-emerald-400 hover:bg-emerald-300 border border-emerald-950 flex items-center justify-center shadow-[0_0_8px_rgba(52,211,153,0.5)] cursor-ew-resize touch-none disabled:cursor-not-allowed ${
+                  trimIn > 0.92 ? 'z-40' : 'z-30'
+                }`}
+                style={{ left: `${trimIn * 100}%` }}
+              >
+                <span className="w-[1.5px] h-2.5 rounded-full bg-emerald-950/80" />
+                {activeDrag === 'in' && (
+                  <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-emerald-500 text-zinc-950 font-mono text-[10px] font-bold tabular-nums shadow-lg whitespace-nowrap">
+                    IN {formatClipSec(trimStartSec)}
+                  </span>
+                )}
+              </button>
+
+              {/* OUT Trim Handle (Amber) */}
+              <button
+                type="button"
+                aria-label="Bitiş kırpma tutamacı (OUT)"
+                disabled={isRecording}
+                onPointerDown={(e) => startDrag(e, 'out')}
+                onPointerMove={handleDragMove}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                className={`absolute top-0 bottom-0 w-3 -translate-x-1/2 rounded-r-sm bg-amber-400 hover:bg-amber-300 border border-amber-950 flex items-center justify-center shadow-[0_0_8px_rgba(251,191,36,0.5)] cursor-ew-resize touch-none disabled:cursor-not-allowed ${
+                  trimIn > 0.92 ? 'z-30' : 'z-40'
+                }`}
+                style={{ left: `${trimOut * 100}%` }}
+              >
+                <span className="w-[1.5px] h-2.5 rounded-full bg-amber-950/80" />
+                {activeDrag === 'out' && (
+                  <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950 font-mono text-[10px] font-bold tabular-nums shadow-lg whitespace-nowrap">
+                    OUT {formatClipSec(trimEndSec)}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-400/25 font-mono text-[11px] text-emerald-200 tabular-nums shrink-0 whitespace-nowrap">
+              {formatClipSec(trimStartSec)} – {formatClipSec(trimEndSec)} · {clipDurSec.toFixed(1)}s
             </span>
           </div>
 
-          {/* Dual-Handle IN/OUT Trim Timeline */}
-          <div
-            ref={timelineTrackRef}
-            onPointerDown={(e) => startDrag(e, 'playhead')}
-            onPointerMove={handleDragMove}
-            onPointerUp={endDrag}
-            onPointerCancel={endDrag}
-            role="slider"
-            aria-label="Tekrar zaman çizelgesi ve kırpma"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(playhead * 100)}
-            className={`relative flex-1 min-w-[140px] h-6 flex items-center select-none touch-none ${
-              isRecording ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
-            }`}
-          >
-            {/* Base track */}
-            <div className="relative w-full h-3 rounded-sm bg-white/10 overflow-hidden">
-              {/* Dimmed trimmed-out left region */}
-              <div
-                className="absolute inset-y-0 left-0 bg-zinc-950/80"
-                style={{ width: `${trimIn * 100}%` }}
-              />
-              {/* Dimmed trimmed-out right region */}
-              <div
-                className="absolute inset-y-0 right-0 bg-zinc-950/80"
-                style={{ width: `${(1 - trimOut) * 100}%` }}
-              />
-              {/* Highlighted active IN-OUT region */}
-              <div
-                className="absolute inset-y-0 bg-emerald-500/25 border-y border-emerald-400/70"
-                style={{
-                  left: `${trimIn * 100}%`,
-                  width: `${Math.max(0, (trimOut - trimIn) * 100)}%`,
-                }}
-              />
-              {/* Active played fill inside IN..playhead */}
-              <div
-                className="absolute inset-y-0 bg-emerald-400/80"
-                style={{
-                  left: `${trimIn * 100}%`,
-                  width: `${Math.max(0, Math.min(trimOut, Math.max(trimIn, playhead)) - trimIn) * 100}%`,
-                }}
-              />
+          {/* Row 2: 3 Clean Control Groups */}
+          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+            {/* Left Group: Playback & View */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onToggleReplayPause}
+                className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/15 border border-white/12 font-semibold text-[11px] tracking-wider text-white transition cursor-pointer whitespace-nowrap"
+              >
+                {replay.paused ? '▶ OYNAT' : '❚❚ DURAKLAT'}
+              </button>
+
+              <button
+                type="button"
+                onClick={onCycleCamera}
+                className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/14 border border-white/10 font-semibold text-[11px] tracking-wider text-zinc-100 transition cursor-pointer whitespace-nowrap"
+              >
+                C: {camLabel}
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleHud}
+                title={isGoPro ? 'GoPro kamerasında HUD her zaman kapalıdır' : 'HUD görünürlüğünü aç/kapat (F1)'}
+                className={`px-2.5 py-1.5 rounded-lg border font-semibold text-[11px] tracking-wider transition cursor-pointer whitespace-nowrap ${
+                  !isHudHidden && !isGoPro
+                    ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/40 text-emerald-200'
+                    : 'bg-white/[0.04] hover:bg-white/12 border-white/10 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {isHudHidden ? 'F1: HUD KAPALI' : 'F1: HUD AÇIK'}
+              </button>
             </div>
 
-            {/* Playhead cursor */}
-            <div
-              className="pointer-events-none absolute top-0.5 bottom-0.5 w-0.5 bg-white shadow-[0_0_6px_rgba(255,255,255,0.95)] z-20 -translate-x-1/2"
-              style={{ left: `${Math.min(trimOut, Math.max(trimIn, playhead)) * 100}%` }}
-            />
+            {/* Right Area: Export Controls + Divider + Exit */}
+            <div className="flex flex-wrap items-center gap-2 ml-auto">
+              {/* Export Settings Popover Anchor + Download CTA */}
+              <div className="relative flex items-center gap-1.5">
+                {showExportPopover && !isRecording && (
+                  <div
+                    ref={popoverRef}
+                    className="absolute bottom-full right-0 mb-2.5 w-[min(352px,90vw)] rounded-xl bg-[#09090b]/96 border border-white/15 p-3.5 shadow-[0_24px_64px_rgba(0,0,0,0.92)] z-50 space-y-3"
+                  >
+                    <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                      <span className="font-mono text-[10px] font-bold tracking-[0.18em] uppercase text-zinc-200">
+                        Export Ayarları
+                      </span>
+                      <span className="font-mono text-[10px] tracking-[0.1em] text-zinc-400 tabular-nums">
+                        Klip: {clipDurSec.toFixed(1)}s · {isGoPro || isHudHidden ? 'HUD KAPALI' : 'HUD AÇIK'}
+                      </span>
+                    </div>
 
-            {/* IN Trim Handle (Emerald) */}
-            <button
-              type="button"
-              aria-label="Başlangıç kırpma tutamacı (IN)"
-              disabled={isRecording}
-              onPointerDown={(e) => startDrag(e, 'in')}
-              onPointerMove={handleDragMove}
-              onPointerUp={endDrag}
-              onPointerCancel={endDrag}
-              className={`absolute top-0 bottom-0 w-3 -translate-x-1/2 rounded-l-sm bg-emerald-400 hover:bg-emerald-300 border border-emerald-950 flex items-center justify-center shadow-[0_0_8px_rgba(52,211,153,0.5)] cursor-ew-resize touch-none disabled:cursor-not-allowed ${
-                trimIn > 0.92 ? 'z-40' : 'z-30'
-              }`}
-              style={{ left: `${trimIn * 100}%` }}
-            >
-              <span className="w-[1.5px] h-2.5 rounded-full bg-emerald-950/80" />
-              {activeDrag === 'in' && (
-                <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-emerald-500 text-zinc-950 font-mono text-[10px] font-bold tabular-nums shadow-lg">
-                  IN {formatClipSec(trimStartSec)}
-                </span>
-              )}
-            </button>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="flex flex-col gap-1">
+                        <span className="font-mono text-[10px] tracking-[0.14em] uppercase text-zinc-400">
+                          Aralık
+                        </span>
+                        <select
+                          aria-label="Kayıt aralığı"
+                          value={effectiveRange}
+                          onChange={(e) => handleRangeSelect(e.target.value as ReplayExportRange)}
+                          className="w-full px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer focus:outline-none focus:border-emerald-400/60"
+                        >
+                          <option value="full" className="bg-[#09090b]">Tüm Uçuş</option>
+                          <option value="last30" disabled={!isLongReplay} className="bg-[#09090b]">
+                            Son 30 sn
+                          </option>
+                          <option value="custom" className="bg-[#09090b]">Özel</option>
+                        </select>
+                      </label>
 
-            {/* OUT Trim Handle (Amber) */}
-            <button
-              type="button"
-              aria-label="Bitiş kırpma tutamacı (OUT)"
-              disabled={isRecording}
-              onPointerDown={(e) => startDrag(e, 'out')}
-              onPointerMove={handleDragMove}
-              onPointerUp={endDrag}
-              onPointerCancel={endDrag}
-              className={`absolute top-0 bottom-0 w-3 -translate-x-1/2 rounded-r-sm bg-amber-400 hover:bg-amber-300 border border-amber-950 flex items-center justify-center shadow-[0_0_8px_rgba(251,191,36,0.5)] cursor-ew-resize touch-none disabled:cursor-not-allowed ${
-                trimIn > 0.92 ? 'z-30' : 'z-40'
-              }`}
-              style={{ left: `${trimOut * 100}%` }}
-            >
-              <span className="w-[1.5px] h-2.5 rounded-full bg-amber-950/80" />
-              {activeDrag === 'out' && (
-                <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950 font-mono text-[10px] font-bold tabular-nums shadow-lg">
-                  OUT {formatClipSec(trimEndSec)}
-                </span>
-              )}
-            </button>
-          </div>
+                      <label className="flex flex-col gap-1">
+                        <span className="font-mono text-[10px] tracking-[0.14em] uppercase text-zinc-400">
+                          Format
+                        </span>
+                        <select
+                          aria-label="Video formatı"
+                          value={exportFormat}
+                          onChange={(e) => onChangeExportFormat(e.target.value as ReplayExportFormat)}
+                          className="w-full px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer focus:outline-none focus:border-emerald-400/60"
+                        >
+                          <option value="mp4" className="bg-[#09090b]">MP4</option>
+                          <option value="webm" className="bg-[#09090b]">WEBM</option>
+                        </select>
+                      </label>
 
-          <button
-            type="button"
-            onClick={onCycleCamera}
-            className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/10 text-[11px] text-zinc-100 transition cursor-pointer shrink-0"
-          >
-            C: {camLabel}
-          </button>
+                      <label className="flex flex-col gap-1">
+                        <span className="font-mono text-[10px] tracking-[0.14em] uppercase text-zinc-400">
+                          Çözünürlük
+                        </span>
+                        <select
+                          aria-label="Video çözünürlüğü"
+                          value={exportResolution}
+                          onChange={(e) =>
+                            onChangeExportResolution(e.target.value as ReplayExportResolution)
+                          }
+                          className="w-full px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer focus:outline-none focus:border-emerald-400/60"
+                        >
+                          {REPLAY_RESOLUTION_OPTIONS.map((r) => (
+                            <option key={r.id} value={r.id} className="bg-[#09090b]">
+                              {r.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
 
-          <div className="flex items-center gap-1.5 shrink-0 border-l border-white/10 pl-2">
-            <select
-              aria-label="Kayıt aralığı"
-              value={effectiveRange}
-              disabled={isRecording}
-              onChange={(e) => handleRangeSelect(e.target.value as ReplayExportRange)}
-              className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer disabled:opacity-50"
-            >
-              <option value="full" className="bg-[#09090b]">TÜM UÇUŞ</option>
-              <option value="last30" disabled={!isLongReplay} className="bg-[#09090b]">
-                SON 30 SN
-              </option>
-              <option value="custom" className="bg-[#09090b]">ÖZEL</option>
-            </select>
-            <select
-              aria-label="Video formatı"
-              value={exportFormat}
-              disabled={isRecording}
-              onChange={(e) => onChangeExportFormat(e.target.value as ReplayExportFormat)}
-              className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer disabled:opacity-50"
-            >
-              <option value="mp4" className="bg-[#09090b]">MP4</option>
-              <option value="webm" className="bg-[#09090b]">WEBM</option>
-            </select>
-            <select
-              aria-label="Video çözünürlüğü"
-              value={exportResolution}
-              disabled={isRecording}
-              onChange={(e) =>
-                onChangeExportResolution(e.target.value as ReplayExportResolution)
-              }
-              className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer disabled:opacity-50"
-            >
-              {REPLAY_RESOLUTION_OPTIONS.map((r) => (
-                <option key={r.id} value={r.id} className="bg-[#09090b]">
-                  {r.label}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Video FPS"
-              value={exportFps}
-              disabled={isRecording}
-              onChange={(e) => onChangeExportFps(Number(e.target.value) as ReplayExportFps)}
-              className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer disabled:opacity-50"
-            >
-              {REPLAY_FPS_OPTIONS.map((fps) => (
-                <option key={fps} value={fps} className="bg-[#09090b]">
-                  {fps} FPS
-                </option>
-              ))}
-            </select>
-            {isRecording ? (
+                      <label className="flex flex-col gap-1">
+                        <span className="font-mono text-[10px] tracking-[0.14em] uppercase text-zinc-400">
+                          FPS
+                        </span>
+                        <select
+                          aria-label="Video FPS"
+                          value={exportFps}
+                          onChange={(e) => onChangeExportFps(Number(e.target.value) as ReplayExportFps)}
+                          className="w-full px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer focus:outline-none focus:border-emerald-400/60"
+                        >
+                          {REPLAY_FPS_OPTIONS.map((fps) => (
+                            <option key={fps} value={fps} className="bg-[#09090b]">
+                              {fps} FPS
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  ref={popoverBtnRef}
+                  type="button"
+                  disabled={isRecording}
+                  onClick={() => setShowExportPopover((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold text-[11px] tracking-wider transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap ${
+                    showExportPopover
+                      ? 'bg-white/15 border-white/30 text-white'
+                      : 'bg-white/[0.06] hover:bg-white/14 border-white/12 text-zinc-200'
+                  }`}
+                >
+                  <Settings className="w-3.5 h-3.5 text-zinc-300" />
+                  <span className="tabular-nums">
+                    {selectedResLabel} · {exportFps} FPS · {exportFormat.toUpperCase()}
+                  </span>
+                </button>
+
+                {isRecording ? (
+                  <button
+                    type="button"
+                    onClick={onCancelReplayExport}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-400/45 font-bold text-[11px] tracking-wider text-red-100 transition cursor-pointer whitespace-nowrap"
+                  >
+                    <span className="inline-block h-2 w-2 rounded-full bg-red-500 animate-pulse" />
+                    KAYIT %{exportPct} · İPTAL
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExportPopover(false);
+                      onStartReplayExport(
+                        exportResolution,
+                        exportFps,
+                        exportFormat,
+                        effectiveRange
+                      );
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 font-bold text-[11px] tracking-wider text-emerald-100 hover:text-white transition cursor-pointer whitespace-nowrap"
+                  >
+                    VİDEOYU İNDİR
+                  </button>
+                )}
+              </div>
+
+              <div className="hidden sm:block h-5 w-px bg-white/12" />
+
               <button
                 type="button"
-                onClick={onCancelReplayExport}
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 border border-white/25 font-semibold text-[11px] tracking-wider text-white cursor-pointer shrink-0"
+                onClick={onExitReplay}
+                className="px-3 py-1.5 rounded-lg bg-zinc-100 text-zinc-950 hover:bg-white font-bold text-[11px] tracking-wider transition cursor-pointer whitespace-nowrap"
               >
-                <span className="inline-block h-2 w-2 rounded-full bg-red-500 animate-pulse" />
-                KAYIT {exportPct}% · İPTAL
+                {replay.enteredFromCrash ? 'P / ESC: KAZA EKRANINA DÖN' : 'P / ESC: UÇUŞA DÖN'}
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() =>
-                  onStartReplayExport(
-                    exportResolution,
-                    exportFps,
-                    exportFormat,
-                    effectiveRange
-                  )
-                }
-                className="px-2 py-1 rounded-md bg-white/[0.08] hover:bg-white/20 border border-white/20 font-semibold text-[11px] tracking-wider text-zinc-100 cursor-pointer shrink-0"
-              >
-                VİDEOYU İNDİR
-              </button>
-            )}
+            </div>
           </div>
-
-          <button
-            type="button"
-            onClick={onExitReplay}
-            className="px-2 py-1 rounded-md bg-zinc-100 text-zinc-950 hover:bg-white font-semibold text-[11px] tracking-wider cursor-pointer shrink-0"
-          >
-            {replay.enteredFromCrash ? 'P / ESC: KAZA EKRANINA DÖN' : 'P / ESC: UÇUŞA DÖN'}
-          </button>
         </div>
       ) : (
-        !isGoPro && (
+        !hideFlightHud && (
           <div
             className={`flex flex-wrap items-end gap-3 text-xs sm:text-sm tracking-wider ${
               isTouchDevice ? 'justify-center' : 'justify-between'
@@ -872,7 +1006,7 @@ export function BaseHud({
       )}
 
       {/* Bottom-Center Collapsible Shortcut Dock */}
-      {!isReplay && !isGoPro && !hideShortcutDock && (
+      {!isReplay && !hideFlightHud && !hideShortcutDock && (
         <ShortcutDock
           open={showShortcuts}
           onToggle={onToggleShortcuts}
