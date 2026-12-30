@@ -474,7 +474,7 @@ export function PauseOverlay({
         <div className="flex items-start justify-between border-b border-[#222933] pb-3">
           <div className="space-y-0.5">
             <div className="font-mono text-[10px] tracking-[0.22em] uppercase text-[#e5951a]">
-              {modeLabel} · {isFpvDrone ? `${telemetry.flightMode} · ` : '}
+              {modeLabel} · {isFpvDrone ? `${telemetry.flightMode} · ` : ''}
               {telemetry.mapName}
             </div>
             <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
