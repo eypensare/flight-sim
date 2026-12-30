@@ -47,6 +47,10 @@ export function SihaHud({
   const modeLabel = ac?.sihaFlightMode ?? 'CRUISE';
   const laserActive = Boolean(ac?.laserActive);
   const laserDist = ac?.laserTargetDistM ?? 0;
+  const isMissile = ac?.activeWeapon === 'hellfire' || ac?.activeWeapon === 'maverick';
+  const lockState = ac?.missileLockState ?? 'NONE';
+  const lockScreen = ac?.lockedTargetScreen;
+  const flareAmmo = ac?.flareAmmo;
 
   return (
     <div className="relative flex-1 flex items-center justify-between my-2">
@@ -133,6 +137,41 @@ export function SihaHud({
             )}
           </div>
         </div>
+      ) : isMissile ? (
+        lockScreen?.visible && (lockState === 'ACQ' || lockState === 'LOCKED') ? (
+          <div
+            className="fixed -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center"
+            style={{ left: `${lockScreen.x}%`, top: `${lockScreen.y}%` }}
+          >
+            <span className="mb-1 px-1.5 py-0.5 rounded-sm bg-black/60 border border-amber-400/80 text-[9px] font-bold tracking-[0.18em] text-amber-300 leading-none">
+              {lockState === 'LOCKED' ? 'LOCK · RDY' : 'ACQ'}
+            </span>
+            <svg viewBox="-26 -26 52 52" className="w-12 h-12 overflow-visible" aria-hidden="true">
+              <g stroke="#fbbf24" strokeWidth={lockState === 'LOCKED' ? '1.8' : '1.4'} fill="none">
+                <rect x="-14" y="-14" width="28" height="28" />
+                <polygon points="0,-5 5,0 0,5 -5,0" strokeWidth="1.2" />
+              </g>
+            </svg>
+            <span className="mt-0.5 text-[10px] font-bold tabular-nums text-amber-300">
+              {lockScreen.distanceM}m
+            </span>
+          </div>
+        ) : (
+          <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center">
+            <svg viewBox="-40 -40 80 80" className="w-20 h-20 overflow-visible" aria-hidden="true">
+              <g stroke="#6ee7b7" strokeWidth="1.4" strokeOpacity="0.82" fill="none">
+                <path d="M -30,-18 L -30,-30 L -18,-30" />
+                <path d="M 18,-30 L 30,-30 L 30,-18" />
+                <path d="M -30,18 L -30,30 L -18,30" />
+                <path d="M 18,30 L 30,30 L 30,18" />
+                <circle cx="0" cy="0" r="2" fill="#6ee7b7" stroke="none" />
+              </g>
+            </svg>
+            <span className="mt-1 text-[10px] font-bold tracking-[0.2em] text-emerald-200">
+              SEEK
+            </span>
+          </div>
+        )
       ) : (
         ac?.ccipScreen?.visible && (
           <div
@@ -188,6 +227,11 @@ export function SihaHud({
         <div className="text-[11px] tabular-nums text-emerald-100 font-semibold">
           AOA {(ac?.aoaDeg ?? 0).toFixed(1)}°
         </div>
+        {flareAmmo !== undefined && (
+          <div className="text-[10px] tabular-nums text-amber-200 font-semibold tracking-[0.14em]">
+            FLR {flareAmmo}
+          </div>
+        )}
         {ac?.stallWarning && (
           <div className="px-2 py-0.5 rounded bg-red-600/90 border border-red-200 text-[10px] font-bold tracking-[0.2em] animate-pulse">
             STALL
