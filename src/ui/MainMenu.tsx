@@ -44,10 +44,7 @@ function TacticalSegmented<T extends string>({
   onChange: (id: T) => void;
 }): React.ReactElement {
   return (
-    <div
-      className="grid gap-1.5"
-      style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
-    >
+    <div className="flex flex-wrap gap-1.5">
       {options.map((opt) => {
         const active = opt.id === value;
         return (
@@ -55,18 +52,54 @@ function TacticalSegmented<T extends string>({
             key={opt.id}
             type="button"
             onClick={() => onChange(opt.id)}
-            className={`relative flex items-center justify-center gap-1.5 py-2 px-2 rounded-[2px] border text-xs font-medium transition-colors duration-150 cursor-pointer truncate ${
+            className={`flex-1 basis-[calc(50%-0.375rem)] sm:basis-0 min-w-fit flex items-center justify-center py-2 px-3 rounded-md text-xs font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer ${
               active
-                ? 'bg-[#1a222d] border-[#d97706]/85 text-white'
-                : 'bg-[#0e1218] border-[#242c36] text-zinc-400 hover:bg-[#151c25] hover:text-zinc-200'
+                ? 'bg-white text-zinc-950'
+                : 'bg-white/5 text-zinc-300 hover:bg-white/10 hover:text-white'
             }`}
           >
-            {active && <span className="w-0.5 h-3 bg-[#e5951a] shrink-0" />}
-            <span className="truncate">{opt.label}</span>
+            {opt.label}
           </button>
         );
       })}
     </div>
+  );
+}
+
+function PlatformSilhouette({
+  category,
+  aircraftId,
+}: {
+  category: PlatformCategory;
+  aircraftId: AircraftId;
+}): React.ReactElement {
+  let d: string;
+  if (category === 'fpv') {
+    d =
+      'M14 14l12 12M50 14L38 26M14 50l12-12M50 50L38 38M28 26h8v12h-8z M8 8h12v12H8z M44 8h12v12H44z M8 44h12v12H8z M44 44h12v12H44z';
+  } else if (category === 'kamikaze') {
+    d = 'M32 6l3 14 24 8v6l-24-2-1 18 7 6v3l-9-2-9 2v-3l7-6-1-18-24 2v-6l24-8z';
+  } else if (category === 'siha') {
+    d = 'M32 8l2.5 10L62 28v4L34 29l-1 20 7 6v3l-8-2-8 2v-3l7-6-1-20L2 32v-4l27.5-10z';
+  } else if (aircraftId === 'a10c') {
+    d = 'M32 6l3 10 6 4 20 2v8l-20 1-2 12 8 8v3l-15-3-15 3v-3l8-8-2-12-20-1v-8l20-2 6-4z';
+  } else if (aircraftId === 'f22a') {
+    d = 'M32 4l4 14 24 18v8L38 38l-2 14 6 6v3l-10-2-10 2v-3l6-6-2-14L4 44v-8l24-18z';
+  } else {
+    d = 'M32 5l3.5 12 1 10 20.500 14v5l-20.500-5.500-1 9.500 6.500 6v3L32 56.500 22 59v-3l6.500-6-1-9.500L7 46v-5l20.500-14 1-10z';
+  }
+  const stroke = category === 'fpv';
+  return (
+    <svg viewBox="0 0 64 64" className="h-20 w-20 sm:h-28 sm:w-28 text-white" aria-hidden="true">
+      <path
+        d={d}
+        fill={stroke ? 'none' : 'currentColor'}
+        stroke="currentColor"
+        strokeWidth={stroke ? 3 : 0}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }
 
@@ -243,15 +276,15 @@ export function MainMenu({
             <button
               type="button"
               onClick={fullscreen.toggle}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[#0c0f14]/92 hover:bg-[#161c24] border border-[#28313c] hover:border-[#d97706]/70 font-mono text-[11px] font-semibold tracking-[0.12em] uppercase text-zinc-100 cursor-pointer touch-none transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-black/50 backdrop-blur-md hover:bg-[#161c24] border border-[#28313c] hover:border-[#d97706]/70 font-mono text-[11px] font-semibold tracking-[0.12em] uppercase text-zinc-100 cursor-pointer touch-none transition-colors"
             >
-              <Maximize className="w-3.5 h-3.5 text-[#e5951a]" />
+              <Maximize className="w-3.5 h-3.5 text-zinc-300" />
               <span>TAM EKRAN</span>
             </button>
           )}
           {gamepadConnected && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[#0c0f14]/92 border border-[#28313c] font-mono text-[11px] text-zinc-200">
-              <Gamepad2 className="w-3.5 h-3.5 text-[#e5951a]" />
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-black/50 backdrop-blur-md border border-[#28313c] font-mono text-[11px] text-zinc-200">
+              <Gamepad2 className="w-3.5 h-3.5 text-zinc-300" />
               <span>GAMEPAD</span>
             </div>
           )}
@@ -267,20 +300,13 @@ export function MainMenu({
             paddingBottom: 'env(safe-area-inset-bottom, 0px)',
           }}
         >
-          <div className="flex flex-col items-center text-center space-y-8 sm:space-y-10">
-            <div className="space-y-3">
-              <div className="font-mono text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.3em] text-[#e5951a]">
-                TAC-SIM // FLIGHT &amp; COMBAT OPERATIONS
-              </div>
-              <h1 className="text-3xl sm:text-5xl font-bold uppercase tracking-[0.18em] text-zinc-100 drop-shadow-[0_2px_16px_rgba(0,0,0,0.85)]">
+          <div className="flex flex-col items-center text-center space-y-10 sm:space-y-12">
+            <div className="space-y-2">
+              <h1 className="text-4xl sm:text-6xl font-semibold tracking-tight text-white drop-shadow-[0_2px_24px_rgba(0,0,0,0.7)]">
                 Flight Simulator
               </h1>
-              <div className="flex items-center justify-center gap-3 pt-1">
-                <span className="h-px w-10 bg-[#334155]" />
-                <span className="font-mono text-[11px] sm:text-xs font-medium uppercase tracking-[0.24em] text-zinc-300">
-                  NyxLabs Tactical Systems
-                </span>
-                <span className="h-px w-10 bg-[#334155]" />
+              <div className="text-sm sm:text-base font-normal tracking-wide text-zinc-300 drop-shadow-[0_2px_12px_rgba(0,0,0,0.8)]">
+                with NyxLabs
               </div>
             </div>
 
@@ -288,16 +314,16 @@ export function MainMenu({
               <button
                 type="button"
                 onClick={() => setScreen('setup')}
-                className="w-full py-3.5 px-6 rounded-[2px] bg-[#c97a10] hover:bg-[#dc8816] active:bg-[#b56d0d] border border-[#f59e0b]/80 text-[#090b0e] font-bold text-sm tracking-[0.18em] uppercase flex items-center justify-center gap-2.5 shadow-xl transition-colors duration-150 cursor-pointer"
+                className="w-full py-3.5 px-6 rounded-lg bg-white text-zinc-950 hover:bg-zinc-200 active:bg-zinc-300 font-semibold text-sm tracking-[0.18em] uppercase flex items-center justify-center gap-2.5 shadow-xl transition-colors duration-150 cursor-pointer"
               >
-                <Play className="w-4 h-4 fill-[#090b0e]" />
+                <Play className="w-4 h-4 fill-zinc-950" />
                 <span>OYNA</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowSettings(true)}
-                className="w-full py-3 px-6 rounded-[2px] bg-[#0c0f14]/92 hover:bg-[#151b24] border border-[#28313c] hover:border-[#3f4d5e] text-zinc-200 hover:text-white font-semibold text-sm tracking-[0.16em] uppercase flex items-center justify-center gap-2.5 shadow-lg transition-colors duration-150 cursor-pointer"
+                className="w-full py-3 px-6 rounded-lg bg-black/40 backdrop-blur-md hover:bg-black/55 border border-white/10 text-zinc-200 hover:text-white font-medium text-sm tracking-[0.16em] uppercase flex items-center justify-center gap-2.5 transition-colors duration-150 cursor-pointer"
               >
                 <Settings className="w-4 h-4 text-zinc-400" />
                 <span>AYARLAR</span>
@@ -307,7 +333,7 @@ export function MainMenu({
                 href="https://github.com/eypensare/flight-sim"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full py-3 px-6 rounded-[2px] bg-[#0c0f14]/92 hover:bg-[#151b24] border border-[#28313c] hover:border-[#3f4d5e] text-zinc-300 hover:text-white font-semibold text-sm tracking-[0.16em] uppercase flex items-center justify-center gap-2.5 shadow-lg transition-colors duration-150"
+                className="w-full py-3 px-6 rounded-lg bg-black/40 backdrop-blur-md hover:bg-black/55 border border-white/10 text-zinc-300 hover:text-white font-medium text-sm tracking-[0.16em] uppercase flex items-center justify-center gap-2.5 transition-colors duration-150"
               >
                 <ExternalLink className="w-4 h-4 text-zinc-400" />
                 <span>GITHUB</span>
@@ -328,168 +354,142 @@ export function MainMenu({
             paddingLeft: 'max(16px, calc(env(safe-area-inset-left, 0px) + 12px))',
           }}
         >
-          {/* UPPER ROW: Left Platform Hangar (Scrollable on short < 500px mobile viewports) */}
+          {/* UPPER ROW: single frosted hangar panel with aircraft showcase */}
           <div className="flex items-start justify-between gap-4 min-h-0 flex-1">
-            <div className="w-full max-w-[376px] max-h-full overflow-y-auto pr-0.5 flex flex-col gap-2.5">
-              {/* TOP-LEFT: 4 Main Vehicle Categories + Jet Sub-selector */}
-              <section className="relative rounded-[3px] bg-[#0c0f14]/92 border border-[#262e38] p-3.5 sm:p-4 shadow-2xl space-y-3">
-                <div className="pointer-events-none absolute top-0 left-0 w-2 h-2 border-t border-l border-[#e5951a]/60" />
-                <div className="pointer-events-none absolute bottom-0 right-0 w-2 h-2 border-b border-r border-[#e5951a]/60" />
+            <section className="w-full max-w-[376px] max-h-full overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden rounded-xl bg-black/45 backdrop-blur-md border border-white/10 p-3.5 sm:p-4 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-medium tracking-wide text-zinc-400">Hangar</div>
+                <button
+                  type="button"
+                  onClick={() => setScreen('title')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/5 hover:bg-white/10 text-zinc-300 hover:text-white text-[10px] font-semibold tracking-[0.14em] uppercase transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="w-3 h-3" />
+                  <span>GERİ</span>
+                </button>
+              </div>
 
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#222933]">
-                  <div>
-                    <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#e5951a]">
-                      HANGAR // GÖREV KURULUMU
-                    </div>
-                    <h2 className="text-base font-semibold tracking-tight text-zinc-100">
-                      {activeEntry.name}
-                    </h2>
+              {/* Aircraft showcase (vitrin) */}
+              <div className="flex items-center gap-4">
+                <PlatformSilhouette category={category} aircraftId={activeAircraftId} />
+                <div className="min-w-0 space-y-1">
+                  <div className="inline-block rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-300">
+                    {CATEGORY_OPTIONS.find((c) => c.id === category)?.label}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setScreen('title')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] bg-[#121720] hover:bg-[#1a222e] border border-[#28313c] text-zinc-300 hover:text-white text-[10px] font-semibold tracking-[0.14em] uppercase transition-colors cursor-pointer"
-                  >
-                    <ArrowLeft className="w-3 h-3" />
-                    <span>GERİ</span>
-                  </button>
+                  <h2 className="text-xl font-semibold tracking-tight text-white">
+                    {activeEntry.name}
+                  </h2>
+                  <p className="text-[11px] leading-snug text-zinc-400">{activeEntry.roleSummary}</p>
+                  <p className="text-[11px] leading-snug text-zinc-300">{activeEntry.weaponSummary}</p>
                 </div>
+              </div>
 
-                {/* 4 Main Categories */}
-                <div className="grid grid-cols-2 gap-1.5">
-                  {CATEGORY_OPTIONS.map((cat) => {
-                    const active = cat.id === category;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => setCategory(cat.id)}
-                        className={`relative text-left rounded-[2px] border px-3 py-2 transition-colors duration-150 cursor-pointer ${
-                          active
-                            ? 'bg-[#181f29] border-[#d97706]/85 text-white'
-                            : 'bg-[#0f131a] border-[#242c36] text-zinc-400 hover:bg-[#151b24] hover:text-zinc-200'
-                        }`}
-                      >
-                        {active && (
-                          <span className="absolute inset-y-0 left-0 w-0.5 bg-[#e5951a]" />
-                        )}
-                        <div className="text-xs font-semibold tracking-wide">{cat.label}</div>
-                        <div className="font-mono text-[10px] text-zinc-400 truncate">{cat.sub}</div>
-                      </button>
-                    );
-                  })}
+              {/* Platform categories */}
+              <div className="grid grid-cols-2 gap-1.5">
+                {CATEGORY_OPTIONS.map((cat) => {
+                  const active = cat.id === category;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setCategory(cat.id)}
+                      className={`text-left rounded-md px-3 py-2 transition-colors duration-150 cursor-pointer ${
+                        active
+                          ? 'bg-white text-zinc-950'
+                          : 'bg-white/5 text-zinc-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold tracking-wide">{cat.label}</div>
+                      <div className={`text-[10px] ${active ? 'text-zinc-600' : 'text-zinc-500'}`}>
+                        {cat.sub}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {category === 'jet' && (
+                <div className="space-y-1.5">
+                  <SectionLabel>Jet Platformu</SectionLabel>
+                  <TacticalSegmented
+                    options={JET_VARIANTS.map((id) => ({
+                      id,
+                      label: AIRCRAFT_CATALOG[id].shortName,
+                    }))}
+                    value={selectedJetId}
+                    onChange={setSelectedJetId}
+                  />
                 </div>
+              )}
 
-                {/* Jet Sub-Selection */}
-                {category === 'jet' && (
-                  <div className="pt-2 border-t border-[#222933] space-y-1.5">
-                    <SectionLabel>Jet Platformu</SectionLabel>
-                    <TacticalSegmented
-                      options={JET_VARIANTS.map((id) => ({
-                        id,
-                        label: AIRCRAFT_CATALOG[id].shortName,
-                      }))}
-                      value={selectedJetId}
-                      onChange={setSelectedJetId}
-                    />
-                  </div>
-                )}
-              </section>
-
-              {/* BOTTOM-LEFT: Context-Sensitive Platform Settings + Shared Difficulty & Atmosphere */}
-              <section className="relative rounded-[3px] bg-[#0c0f14]/92 border border-[#262e38] p-3.5 sm:p-4 shadow-2xl space-y-3">
-                {/* Platform-Specific Controls */}
-                {category === 'fpv' && (
-                  <>
-                    <div className="space-y-1.5">
-                      <SectionLabel>Uçuş Modu</SectionLabel>
-                      <TacticalSegmented
-                        options={FLIGHT_MODE_SEGMENT_OPTIONS}
-                        value={flightMode}
-                        onChange={setFlightMode}
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <SectionLabel>Drone Profili</SectionLabel>
-                      <TacticalSegmented
-                        options={DRONE_PROFILE_SEGMENT_OPTIONS}
-                        value={settings.droneProfile}
-                        onChange={(id) =>
-                          onUpdateSettings({ ...settings, droneProfile: id })
-                        }
-                      />
-                    </div>
-                  </>
-                )}
-
-                {category === 'kamikaze' && (
-                  <div className="space-y-2">
+              {category === 'fpv' && (
+                <>
+                  <div className="space-y-1.5">
                     <SectionLabel>Uçuş Modu</SectionLabel>
                     <TacticalSegmented
                       options={FLIGHT_MODE_SEGMENT_OPTIONS}
                       value={flightMode}
                       onChange={setFlightMode}
                     />
-                    <div className="text-[11px] text-zinc-400 leading-snug">
-                      {activeEntry.weaponSummary}
-                    </div>
                   </div>
-                )}
-
-                {(category === 'siha' || category === 'jet') && (
-                  <div className="rounded-[2px] bg-[#0f131a] border border-[#242c36] px-3 py-2.5 space-y-1">
-                    <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-[#e5951a]">
-                      Mühimmat &amp; Sistemler
-                    </div>
-                    <div className="text-xs font-medium text-zinc-100">
-                      {activeEntry.weaponSummary}
-                    </div>
-                    <div className="text-[11px] text-zinc-400">
-                      {category === 'siha'
-                        ? 'L: Cruise/Loiter · G: Alt Gimbal · T: EO/FLIR · F: Flare'
-                        : 'W/S: Gaz/AB · Q / 1-4: Silah · T: FLIR · X: Flare · Space: Ateş'}
-                    </div>
-                  </div>
-                )}
-
-                {/* Shared Controls */}
-                <div className="pt-2.5 border-t border-[#222933] grid grid-cols-1 gap-2.5">
-                  <div className="space-y-1">
-                    <SectionLabel>Zorluk</SectionLabel>
+                  <div className="space-y-1.5">
+                    <SectionLabel>Drone Profili</SectionLabel>
                     <TacticalSegmented
-                      options={DIFFICULTY_OPTIONS.map((d) => ({
-                        id: d.id,
-                        label: d.shortLabel,
-                      }))}
-                      value={difficulty}
-                      onChange={(next) =>
-                        onUpdateSettings({ ...settings, difficulty: next })
-                      }
+                      options={DRONE_PROFILE_SEGMENT_OPTIONS}
+                      value={settings.droneProfile}
+                      onChange={(id) => onUpdateSettings({ ...settings, droneProfile: id })}
                     />
                   </div>
+                </>
+              )}
 
-                  <div className="space-y-1">
-                    <SectionLabel>Atmosfer</SectionLabel>
-                    <TacticalSegmented
-                      options={LIGHTING_OPTIONS}
-                      value={settings.lightingPreset}
-                      onChange={(id) =>
-                        onUpdateSettings({ ...settings, lightingPreset: id })
-                      }
-                    />
-                  </div>
+              {category === 'kamikaze' && (
+                <div className="space-y-1.5">
+                  <SectionLabel>Uçuş Modu</SectionLabel>
+                  <TacticalSegmented
+                    options={FLIGHT_MODE_SEGMENT_OPTIONS}
+                    value={flightMode}
+                    onChange={setFlightMode}
+                  />
                 </div>
-              </section>
-            </div>
+              )}
+
+              {(category === 'siha' || category === 'jet') && (
+                <div className="text-[11px] text-zinc-500 leading-snug">
+                  {category === 'siha'
+                    ? 'L: Cruise/Loiter · G: Alt Gimbal · T: EO/FLIR · F: Flare'
+                    : 'W/S: Gaz/AB · Q / 1-4: Silah · T: FLIR · X: Flare · Space: Ateş'}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <SectionLabel>Zorluk</SectionLabel>
+                <TacticalSegmented
+                  options={DIFFICULTY_OPTIONS.map((d) => ({
+                    id: d.id,
+                    label: d.shortLabel,
+                  }))}
+                  value={difficulty}
+                  onChange={(next) => onUpdateSettings({ ...settings, difficulty: next })}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <SectionLabel>Atmosfer</SectionLabel>
+                <TacticalSegmented
+                  options={LIGHTING_OPTIONS}
+                  value={settings.lightingPreset}
+                  onChange={(id) => onUpdateSettings({ ...settings, lightingPreset: id })}
+                />
+              </div>
+            </section>
           </div>
 
-          {/* BOTTOM EDGE: Horizontal Sector Strip + Right Launch Block */}
+          {/* BOTTOM EDGE: wrapping map strip + launch block */}
           <div className="flex flex-wrap sm:flex-nowrap items-end justify-between gap-3 pt-2.5">
-            {/* Horizontal Sector / Map Strip */}
-            <div className="flex items-center gap-1 rounded-[3px] bg-[#0c0f14]/92 border border-[#262e38] p-1 shadow-2xl overflow-x-auto max-w-full sm:max-w-[calc(100vw-275px)]">
-              {PRESET_MAPS.map((map, idx) => {
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-black/45 backdrop-blur-md border border-white/10 p-1.5 max-w-full sm:max-w-[calc(100vw-300px)]">
+              {PRESET_MAPS.map((map) => {
                 const isSelected = !customFile && selectedPresetId === map.id;
-                const sectorCode = String(idx + 1).padStart(2, '0');
                 return (
                   <button
                     key={map.id}
@@ -500,24 +500,14 @@ export function MainMenu({
                       setSelectedPresetId(map.id);
                       setLocalFileError(null);
                       onClearMapLoadError();
-                      onPreviewMap?.({ kind: 'preset', id: map.id });
                     }}
-                    className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] border text-left transition-colors duration-150 cursor-pointer ${
+                    className={`inline-flex items-center px-2.5 py-1.5 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer ${
                       isSelected
-                        ? 'bg-[#1a222d] border-[#d97706]/85 text-white'
-                        : 'bg-[#0f131a] border-[#242c36] text-zinc-400 hover:bg-[#151c25] hover:text-zinc-200'
+                        ? 'bg-white text-zinc-950'
+                        : 'bg-white/5 text-zinc-300 hover:bg-white/10 hover:text-white'
                     }`}
                   >
-                    <span
-                      className={`font-mono text-[9px] font-bold tabular-nums shrink-0 ${
-                        isSelected ? 'text-[#f59e0b]' : 'text-zinc-500'
-                      }`}
-                    >
-                      {sectorCode}
-                    </span>
-                    <span className="text-[10.5px] font-medium whitespace-nowrap">
-                      {map.name}
-                    </span>
+                    {map.name}
                   </button>
                 );
               })}
@@ -525,10 +515,10 @@ export function MainMenu({
               <button
                 type="button"
                 onClick={() => setShowCustomModal(true)}
-                className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] border text-[10.5px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer ${
                   customFile
-                    ? 'bg-[#1a222d] border-[#d97706]/85 text-white'
-                    : 'bg-[#121720] border-[#2d3643] text-zinc-300 hover:bg-[#1a222e] hover:text-white'
+                    ? 'bg-white text-zinc-950'
+                    : 'bg-white/5 text-zinc-300 hover:bg-white/10 hover:text-white'
                 }`}
               >
                 <Upload className="w-3 h-3" />
@@ -538,20 +528,19 @@ export function MainMenu({
 
             {/* Bottom-Right Summary & Launch Button */}
             <div className="flex flex-col items-end gap-1.5 shrink-0 ml-auto">
-              <div className="font-mono text-[10.5px] tracking-wider text-zinc-200 uppercase tabular-nums drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
+              <div className="text-[11px] tracking-wide text-zinc-200 tabular-nums drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
                 {activeEntry.shortName} · {selectedMapName} · {difficultyShortLabel}
               </div>
               <button
                 type="button"
                 onClick={handleLaunch}
-                className="inline-flex items-center gap-2.5 px-6 sm:px-7 py-3 rounded-[2px] bg-[#c97a10] hover:bg-[#dc8816] active:bg-[#b56d0d] border border-[#f59e0b]/80 text-[#090b0e] font-bold text-xs sm:text-sm tracking-[0.16em] uppercase shadow-2xl transition-colors duration-150 cursor-pointer"
+                className="inline-flex items-center gap-2.5 px-6 sm:px-7 py-3 rounded-lg bg-white hover:bg-zinc-200 active:bg-zinc-300 text-zinc-950 font-semibold text-xs sm:text-sm tracking-[0.16em] uppercase shadow-2xl transition-colors duration-150 cursor-pointer"
               >
-                <Play className="w-4 h-4 fill-[#090b0e]" />
+                <Play className="w-4 h-4 fill-zinc-950" />
                 <span>UÇUŞU BAŞLAT</span>
               </button>
             </div>
           </div>
-
           {/* Custom Map Upload Modal */}
           {showCustomModal && (
             <div
