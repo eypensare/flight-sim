@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { TelemetryData } from '../../engine/types';
 
 export function SihaGimbalOverlay({ isGimbal }: { isGimbal: boolean }): React.ReactElement | null {
@@ -52,14 +52,50 @@ export function SihaHud({
   const lockScreen = ac?.lockedTargetScreen;
   const flareAmmo = ac?.flareAmmo;
 
+  // Combat reticle feedback (recoil / lock snap / hit-marker ×)
+  const fireSeq = telemetry.combatFeedback?.fireSeq ?? 0;
+  const lockSeq = telemetry.combatFeedback?.lockSeq ?? 0;
+  const hitSeq = telemetry.combatFeedback?.hitSeq ?? 0;
+  const killSeq = telemetry.combatFeedback?.killSeq ?? 0;
+  const prevFireRef = useRef<number>(fireSeq);
+  const prevLockRef = useRef<number>(lockSeq);
+  const prevHitRef = useRef<number>(hitSeq);
+  const [firePulseKey, setFirePulseKey] = useState<number>(0);
+  const [lockPulseKey, setLockPulseKey] = useState<number>(0);
+  const [hitMarker, setHitMarker] = useState<{ id: number; kill: boolean } | null>(null);
+
+  useEffect(() => {
+    if (fireSeq === prevFireRef.current) return;
+    prevFireRef.current = fireSeq;
+    setFirePulseKey(fireSeq);
+    const t = window.setTimeout(() => setFirePulseKey(0), 150);
+    return () => window.clearTimeout(t);
+  }, [fireSeq]);
+
+  useEffect(() => {
+    if (lockSeq === prevLockRef.current) return;
+    prevLockRef.current = lockSeq;
+    setLockPulseKey(lockSeq);
+    const t = window.setTimeout(() => setLockPulseKey(0), 230);
+    return () => window.clearTimeout(t);
+  }, [lockSeq]);
+
+  useEffect(() => {
+    if (hitSeq === prevHitRef.current) return;
+    prevHitRef.current = hitSeq;
+    setHitMarker({ id: hitSeq, kill: killSeq > 0 });
+    const t = window.setTimeout(() => setHitMarker(null), 270);
+    return () => window.clearTimeout(t);
+  }, [hitSeq, killSeq]);
+
   return (
     <div className="relative flex-1 flex items-center justify-between my-2">
       {/* LEFT: Throttle, Airspeed (KTS), Autopilot Mode */}
       <div
-        className={`flex items-center border border-white/20 rounded-xl shadow-[0_4px_16px_rgba(0,0,0,0.55)] ${
+        className={`flex items-center border border-[#28303a] rounded-[3px] shadow-[0_4px_16px_rgba(0,0,0,0.55)] hud-mobile-scale origin-left ${
           isTouchDevice
-            ? 'gap-2.5 px-2.5 py-1.5 bg-zinc-950/60 scale-90 origin-left'
-            : 'gap-3.5 px-3 py-2.5 bg-zinc-950/70 backdrop-blur-md'
+            ? 'gap-2.5 px-2.5 py-1.5 bg-[#0b0e13]/72'
+            : 'gap-3.5 px-3 py-2.5 bg-[#0b0e13]/82'
         }`}
       >
         <div className="flex flex-col items-center gap-1">
@@ -98,7 +134,12 @@ export function SihaHud({
             isTouchDevice ? 'w-52 h-52' : 'w-64 h-64 sm:w-80 sm:h-80'
           }`}
         >
-          <svg viewBox="-150 -150 300 300" className="w-full h-full overflow-visible" aria-hidden="true">
+          <svg
+            key={firePulseKey > 0 ? `gmb-r-${firePulseKey}` : 'gmb-idle'}
+            viewBox="-150 -150 300 300"
+            className={`w-full h-full overflow-visible ${firePulseKey > 0 ? 'reticle-recoil' : ''}`}
+            aria-hidden="true"
+          >
             {!isTouchDevice && (
               <defs>
                 <filter id="siha-hud-shadow" x="-25%" y="-25%" width="150%" height="150%">
@@ -146,7 +187,12 @@ export function SihaHud({
             <span className="mb-1 px-1.5 py-0.5 rounded-sm bg-black/60 border border-amber-400/80 text-[9px] font-bold tracking-[0.18em] text-amber-300 leading-none">
               {lockState === 'LOCKED' ? 'LOCK · RDY' : 'ACQ'}
             </span>
-            <svg viewBox="-26 -26 52 52" className="w-12 h-12 overflow-visible" aria-hidden="true">
+            <svg
+              key={lockPulseKey > 0 ? `siha-lk-${lockPulseKey}` : 'siha-lk-idle'}
+              viewBox="-26 -26 52 52"
+              className={`w-12 h-12 overflow-visible ${lockPulseKey > 0 ? 'reticle-lock-snap' : ''}`}
+              aria-hidden="true"
+            >
               <g stroke="#fbbf24" strokeWidth={lockState === 'LOCKED' ? '1.8' : '1.4'} fill="none">
                 <rect x="-14" y="-14" width="28" height="28" />
                 <polygon points="0,-5 5,0 0,5 -5,0" strokeWidth="1.2" />
@@ -178,7 +224,11 @@ export function SihaHud({
             className="fixed w-8 h-8 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
             style={{ left: `${ac.ccipScreen.x}%`, top: `${ac.ccipScreen.y}%` }}
           >
-            <svg viewBox="-20 -20 40 40" className="w-full h-full">
+            <svg
+              key={firePulseKey > 0 ? `siha-ccip-r-${firePulseKey}` : 'siha-ccip-idle'}
+              viewBox="-20 -20 40 40"
+              className={`w-full h-full ${firePulseKey > 0 ? 'reticle-recoil' : ''}`}
+            >
               {!isTouchDevice && (
                 <defs>
                   <filter id="siha-ccip-shadow" x="-30%" y="-30%" width="160%" height="160%">
@@ -207,12 +257,33 @@ export function SihaHud({
         )
       )}
 
+      {/* Tactical Hit-Marker (×) Flash on Target Hit / Kill */}
+      {hitMarker && (
+        <div
+          key={`siha-hm-${hitMarker.id}`}
+          className="fixed -translate-x-1/2 -translate-y-1/2 pointer-events-none reticle-hit-flash"
+          style={{
+            left: `${isGimbal ? 50 : isMissile && lockScreen?.visible ? lockScreen.x : ac?.ccipScreen?.visible ? ac.ccipScreen.x : 50}%`,
+            top: `${isGimbal ? 50 : isMissile && lockScreen?.visible ? lockScreen.y : ac?.ccipScreen?.visible ? ac.ccipScreen.y : 50}%`,
+          }}
+        >
+          <svg viewBox="-20 -20 40 40" className="w-11 h-11 overflow-visible" aria-hidden="true">
+            <g stroke={hitMarker.kill ? '#f87171' : '#fbbf24'} strokeWidth="2.2" strokeLinecap="square">
+              <line x1="-13" y1="-13" x2="-5" y2="-5" />
+              <line x1="13" y1="-13" x2="5" y2="-5" />
+              <line x1="-13" y1="13" x2="-5" y2="5" />
+              <line x1="13" y1="13" x2="5" y2="5" />
+            </g>
+          </svg>
+        </div>
+      )}
+
       {/* RIGHT: Altitude, AoA, Stall Warning */}
       <div
-        className={`flex flex-col items-end border border-white/20 rounded-xl shadow-[0_4px_16px_rgba(0,0,0,0.55)] ${
+        className={`flex flex-col items-end border border-[#28303a] rounded-[3px] shadow-[0_4px_16px_rgba(0,0,0,0.55)] hud-mobile-scale origin-right ${
           isTouchDevice
-            ? 'gap-1.5 px-2.5 py-1.5 bg-zinc-950/60 scale-90 origin-right'
-            : 'gap-2.5 px-3 py-2.5 bg-zinc-950/70 backdrop-blur-md'
+            ? 'gap-1.5 px-2.5 py-1.5 bg-[#0b0e13]/72'
+            : 'gap-2.5 px-3 py-2.5 bg-[#0b0e13]/82'
         }`}
       >
         <div className="text-right">
