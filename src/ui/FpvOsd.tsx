@@ -69,7 +69,6 @@ export function FpvOsd({
   const isGoPro = cameraMode === 'gopro';
   const isGimbal = cameraMode === 'gimbal';
   const isTouchDevice = useIsTouchDevice();
-  const blurClass = isTouchDevice ? '' : 'backdrop-blur-md';
   const isReplay = Boolean(telemetry.replay?.active);
   const canLockPointer = !isTouchDevice && phase === 'playing' && !isReplay && !telemetry.pointerLocked;
 
@@ -147,27 +146,27 @@ export function FpvOsd({
     <>
       {isSihaMode && !isJetMode && siha && !isReplay && (
         <div
-          className={`inline-flex items-center gap-2.5 px-3 py-1 rounded-md border shadow-[0_2px_10px_rgba(0,0,0,0.55)] ${blurClass} ${
+          className={`inline-flex items-center gap-2.5 px-3 py-1 rounded-[2px] border shadow-[0_2px_10px_rgba(0,0,0,0.55)] ${
             isGimbal
-              ? 'border-emerald-400/50 bg-emerald-950/75 text-emerald-100'
-              : 'border-white/25 bg-zinc-950/78 text-white'
+              ? 'border-emerald-400/55 bg-[#091512]/90 text-emerald-100'
+              : 'border-[#28313c] bg-[#0b0e13]/88 text-white'
           }`}
         >
           <span className="text-[11px] tracking-[0.16em] opacity-80">DIST</span>
           <span className="text-xs sm:text-sm font-bold tabular-nums">{siha.distanceM}m</span>
-          <span className="text-[10px] font-bold border-l border-white/20 pl-2 tabular-nums">
+          <span className="text-[10px] font-bold border-l border-[#28313c] pl-2 tabular-nums">
             İMHA {siha.destroyedCount}
           </span>
-          <span className="text-[10px] opacity-85 border-l border-white/20 pl-2 tabular-nums">
+          <span className="text-[10px] opacity-85 border-l border-[#28313c] pl-2 tabular-nums">
             HEDEF {siha.targetsRemaining}
           </span>
         </div>
       )}
 
       {isKamikaze && telemetry.kamikaze && !isReplay && (
-        <div className={`inline-flex items-center gap-2.5 px-3 py-1 rounded-md border border-white/20 bg-zinc-950/78 shadow-[0_2px_10px_rgba(0,0,0,0.55)] ${blurClass}`}>
+        <div className="inline-flex items-center gap-2.5 px-3 py-1 rounded-[2px] border border-[#28313c] bg-[#0b0e13]/88 shadow-[0_2px_10px_rgba(0,0,0,0.55)]">
           <span
-            className="inline-flex items-center justify-center w-4 h-4 text-orange-400 font-bold leading-none"
+            className="inline-flex items-center justify-center w-4 h-4 text-[#f59e0b] font-bold leading-none"
             style={{
               transform: `rotate(${Math.max(-180, Math.min(180, telemetry.kamikaze.bearingDeg))}deg)`,
               transition: 'transform 80ms linear',
@@ -180,13 +179,13 @@ export function FpvOsd({
             {telemetry.kamikaze.distanceM}m
           </span>
           {telemetry.kamikaze.targetCount > 0 && (
-            <span className="text-[10px] text-emerald-200 font-semibold border-l border-white/15 pl-2 tabular-nums">
+            <span className="text-[10px] text-emerald-200 font-semibold border-l border-[#28313c] pl-2 tabular-nums">
               HEDEF: {telemetry.kamikaze.destroyedCount}/{telemetry.kamikaze.targetCount}
             </span>
           )}
           {telemetry.kamikaze.dronesTotal > 0 && (
             <span
-              className={`text-[10px] font-bold border-l border-white/15 pl-2 tabular-nums ${
+              className={`text-[10px] font-bold border-l border-[#28313c] pl-2 tabular-nums ${
                 telemetry.kamikaze.dronesRemaining <= 1
                   ? 'text-red-400'
                   : 'text-amber-200'
@@ -196,7 +195,7 @@ export function FpvOsd({
             </span>
           )}
           {telemetry.kamikaze.respawning && (
-            <span className="text-[10px] font-bold text-orange-300 border-l border-white/15 pl-2 tracking-[0.14em] animate-pulse">
+            <span className="text-[10px] font-bold text-[#f59e0b] border-l border-[#28313c] pl-2 tracking-[0.14em] animate-pulse">
               YENİ DRONE...
             </span>
           )}
@@ -215,15 +214,15 @@ export function FpvOsd({
           return (
             <div
               key={w.id}
-              className={`min-w-[126px] px-2.5 py-1.5 rounded-lg border text-[11px] tabular-nums transition-colors ${blurClass} ${
+              className={`min-w-[126px] px-2.5 py-1.5 rounded-[2px] border text-[11px] tabular-nums transition-colors ${
                 active
-                  ? 'border-emerald-300/80 bg-zinc-950/82 text-white font-bold'
-                  : 'border-white/12 bg-zinc-950/60 text-zinc-300 font-medium'
+                  ? 'border-[#d97706]/85 bg-[#11161e]/92 text-white font-bold'
+                  : 'border-[#242c36] bg-[#0b0e13]/82 text-zinc-300 font-medium'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate">
-                  <span className={`mr-1 ${active ? 'text-emerald-300' : 'text-zinc-500'}`}>
+                  <span className={`mr-1 ${active ? 'text-[#f59e0b]' : 'text-zinc-500'}`}>
                     {idx + 1}
                   </span>
                   {w.label}
@@ -232,14 +231,14 @@ export function FpvOsd({
                   {w.ammo}/{w.maxAmmo}
                 </span>
               </div>
-              <div className="mt-1 h-0.5 w-full rounded-full bg-white/10 overflow-hidden">
+              <div className="mt-1 h-0.5 w-full bg-[#1f2630] overflow-hidden">
                 <div
                   className={`h-full transition-[width] duration-75 ${
                     w.ammo === 0
-                      ? 'bg-red-500/70'
+                      ? 'bg-red-500/80'
                       : active
-                        ? 'bg-emerald-300'
-                        : 'bg-zinc-400/60'
+                        ? 'bg-[#e5951a]'
+                        : 'bg-zinc-500/70'
                   }`}
                   style={{ width: `${pct}%` }}
                 />
@@ -249,7 +248,7 @@ export function FpvOsd({
         })}
       </div>
     ) : (
-      <div className={`flex items-center gap-4 px-3 py-1.5 rounded-xl bg-zinc-950/75 border border-white/20 shadow-[0_2px_12px_rgba(0,0,0,0.65)] text-zinc-100 ${blurClass}`}>
+      <div className="flex items-center gap-4 px-3 py-1.5 rounded-[2px] bg-[#0b0e13]/88 border border-[#28313c] shadow-[0_2px_12px_rgba(0,0,0,0.65)] text-zinc-100">
         <div
           className={`flex items-center gap-1.5 font-bold ${
             (telemetry.mode === 'fly' && telemetry.healthPct <= 30) || !telemetry.motorsArmed
@@ -257,11 +256,11 @@ export function FpvOsd({
               : ''
           }`}
         >
-          <span className="text-zinc-300">HP</span>
+          <span className="text-zinc-400">HP</span>
           <span className="tabular-nums">{Math.max(0, Math.round(telemetry.healthPct))}%</span>
         </div>
         <div className="flex items-center gap-1.5 font-bold">
-          <span className="text-zinc-300">RSSI</span>
+          <span className="text-zinc-400">RSSI</span>
           <span className="tabular-nums">{Math.min(99, Math.max(0, Math.round(telemetry.signalPct)))}%</span>
         </div>
       </div>
@@ -297,9 +296,9 @@ export function FpvOsd({
               { label: 'EO / FLIR Termal', keys: ['T'] },
               { label: 'Gimbal Zoom', keys: ['Z'] },
             ]
-          : !isJetMode
-            ? [{ label: 'Kamera Eğimi', keys: ['Z', 'X'] }]
-            : []),
+          : isJetMode
+            ? [{ label: 'EO / FLIR Termal', keys: ['T'] }]
+            : [{ label: 'Kamera Eğimi', keys: ['Z', 'X'] }]),
       ],
     },
     {
