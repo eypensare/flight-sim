@@ -115,8 +115,27 @@ export interface InterpolatedReplayFrame {
 
 const SAMPLE_HZ = 60;
 const SAMPLE_INTERVAL = 1 / SAMPLE_HZ;
-const MAX_SECONDS = 30;
-const CAPACITY = SAMPLE_HZ * MAX_SECONDS; // 1800 samples (30s @ 60Hz)
+const INITIAL_CAPACITY = SAMPLE_HZ * 60; // 3600 samples (60s @ 60Hz)
+const MAX_CAPACITY = SAMPLE_HZ * 60 * 30; // 108000 samples (30 min @ 60Hz)
+const MAX_SECONDS = MAX_CAPACITY / SAMPLE_HZ; // 1800s (30 min)
+
+function growFloat32(src: Float32Array, nextCap: number): Float32Array {
+  const dst = new Float32Array(nextCap);
+  dst.set(src);
+  return dst;
+}
+
+function growUint16(src: Uint16Array, nextCap: number): Uint16Array {
+  const dst = new Uint16Array(nextCap);
+  dst.set(src);
+  return dst;
+}
+
+function growUint8(src: Uint8Array, nextCap: number): Uint8Array {
+  const dst = new Uint8Array(nextCap);
+  dst.set(src);
+  return dst;
+}
 
 const CAMERA_MODES: CameraMode[] = ['fpv', 'gopro', 'chase', 'los', 'gimbal'];
 
@@ -139,56 +158,57 @@ function lerpAngleDeg(a: number, b: number, t: number): number {
 }
 
 export class ReplayManager {
-  // Pre-allocated typed ring buffers for zero-GC recording
-  private px = new Float32Array(CAPACITY);
-  private py = new Float32Array(CAPACITY);
-  private pz = new Float32Array(CAPACITY);
+  // Dynamically growing typed buffers for zero-GC full-flight recording (up to 30 min)
+  private capacity = INITIAL_CAPACITY;
+  private px = new Float32Array(INITIAL_CAPACITY);
+  private py = new Float32Array(INITIAL_CAPACITY);
+  private pz = new Float32Array(INITIAL_CAPACITY);
 
-  private vx = new Float32Array(CAPACITY);
-  private vy = new Float32Array(CAPACITY);
-  private vz = new Float32Array(CAPACITY);
+  private vx = new Float32Array(INITIAL_CAPACITY);
+  private vy = new Float32Array(INITIAL_CAPACITY);
+  private vz = new Float32Array(INITIAL_CAPACITY);
 
-  private qx = new Float32Array(CAPACITY);
-  private qy = new Float32Array(CAPACITY);
-  private qz = new Float32Array(CAPACITY);
-  private qw = new Float32Array(CAPACITY);
+  private qx = new Float32Array(INITIAL_CAPACITY);
+  private qy = new Float32Array(INITIAL_CAPACITY);
+  private qz = new Float32Array(INITIAL_CAPACITY);
+  private qw = new Float32Array(INITIAL_CAPACITY);
 
-  private throttle = new Float32Array(CAPACITY);
-  private speedKmh = new Float32Array(CAPACITY);
-  private altitudeM = new Float32Array(CAPACITY);
-  private pitchDeg = new Float32Array(CAPACITY);
-  private rollDeg = new Float32Array(CAPACITY);
-  private headingDeg = new Float32Array(CAPACITY);
-  private flightMode = new Uint8Array(CAPACITY); // 0 = ACRO, 1 = ANGLE
-  private motorsArmed = new Uint8Array(CAPACITY); // 0 or 1
+  private throttle = new Float32Array(INITIAL_CAPACITY);
+  private speedKmh = new Float32Array(INITIAL_CAPACITY);
+  private altitudeM = new Float32Array(INITIAL_CAPACITY);
+  private pitchDeg = new Float32Array(INITIAL_CAPACITY);
+  private rollDeg = new Float32Array(INITIAL_CAPACITY);
+  private headingDeg = new Float32Array(INITIAL_CAPACITY);
+  private flightMode = new Uint8Array(INITIAL_CAPACITY); // 0 = ACRO, 1 = ANGLE
+  private motorsArmed = new Uint8Array(INITIAL_CAPACITY); // 0 or 1
 
   // Extended aircraft / camera / weapon / mission state buffers
-  private droneVisible = new Uint8Array(CAPACITY);
-  private cameraModeBuf = new Uint8Array(CAPACITY);
-  private gimbalYaw = new Float32Array(CAPACITY);
-  private gimbalPitch = new Float32Array(CAPACITY);
-  private gimbalZoom = new Uint8Array(CAPACITY);
-  private flirEnabled = new Uint8Array(CAPACITY);
-  private laserActive = new Uint8Array(CAPACITY);
-  private laserDistM = new Float32Array(CAPACITY);
+  private droneVisible = new Uint8Array(INITIAL_CAPACITY);
+  private cameraModeBuf = new Uint8Array(INITIAL_CAPACITY);
+  private gimbalYaw = new Float32Array(INITIAL_CAPACITY);
+  private gimbalPitch = new Float32Array(INITIAL_CAPACITY);
+  private gimbalZoom = new Uint8Array(INITIAL_CAPACITY);
+  private flirEnabled = new Uint8Array(INITIAL_CAPACITY);
+  private laserActive = new Uint8Array(INITIAL_CAPACITY);
+  private laserDistM = new Float32Array(INITIAL_CAPACITY);
 
-  private afterburner = new Float32Array(CAPACITY);
-  private gForce = new Float32Array(CAPACITY);
-  private aoaDeg = new Float32Array(CAPACITY);
-  private mach = new Float32Array(CAPACITY);
-  private airspeedKts = new Float32Array(CAPACITY);
-  private stallWarning = new Uint8Array(CAPACITY);
-  private sihaFlightMode = new Uint8Array(CAPACITY); // 0 = CRUISE, 1 = LOITER
+  private afterburner = new Float32Array(INITIAL_CAPACITY);
+  private gForce = new Float32Array(INITIAL_CAPACITY);
+  private aoaDeg = new Float32Array(INITIAL_CAPACITY);
+  private mach = new Float32Array(INITIAL_CAPACITY);
+  private airspeedKts = new Float32Array(INITIAL_CAPACITY);
+  private stallWarning = new Uint8Array(INITIAL_CAPACITY);
+  private sihaFlightMode = new Uint8Array(INITIAL_CAPACITY); // 0 = CRUISE, 1 = LOITER
 
-  private activeWeaponIdx = new Uint8Array(CAPACITY);
-  private ammo0 = new Uint16Array(CAPACITY);
-  private ammo1 = new Uint16Array(CAPACITY);
-  private ammo2 = new Uint16Array(CAPACITY);
-  private ammo3 = new Uint16Array(CAPACITY);
+  private activeWeaponIdx = new Uint8Array(INITIAL_CAPACITY);
+  private ammo0 = new Uint16Array(INITIAL_CAPACITY);
+  private ammo1 = new Uint16Array(INITIAL_CAPACITY);
+  private ammo2 = new Uint16Array(INITIAL_CAPACITY);
+  private ammo3 = new Uint16Array(INITIAL_CAPACITY);
 
-  private kamikazeDestroyed = new Uint16Array(CAPACITY);
-  private kamikazeDronesRem = new Uint16Array(CAPACITY);
-  private sihaDestroyed = new Uint16Array(CAPACITY);
+  private kamikazeDestroyed = new Uint16Array(INITIAL_CAPACITY);
+  private kamikazeDronesRem = new Uint16Array(INITIAL_CAPACITY);
+  private sihaDestroyed = new Uint16Array(INITIAL_CAPACITY);
 
   private writeIndex = 0;
   private count = 0;
@@ -604,7 +624,71 @@ export class ReplayManager {
     }
   }
 
+  public forceRecordSample(sample: ReplaySampleInput): void {
+    if (this.active) return;
+    this.recordAccumulator = 0;
+    this.pushSample(sample);
+  }
+
+  private growBuffersIfNeeded(): void {
+    if (this.count < this.capacity || this.capacity >= MAX_CAPACITY) return;
+    const nextCap = Math.min(MAX_CAPACITY, this.capacity * 2);
+    this.px = growFloat32(this.px, nextCap);
+    this.py = growFloat32(this.py, nextCap);
+    this.pz = growFloat32(this.pz, nextCap);
+
+    this.vx = growFloat32(this.vx, nextCap);
+    this.vy = growFloat32(this.vy, nextCap);
+    this.vz = growFloat32(this.vz, nextCap);
+
+    this.qx = growFloat32(this.qx, nextCap);
+    this.qy = growFloat32(this.qy, nextCap);
+    this.qz = growFloat32(this.qz, nextCap);
+    this.qw = growFloat32(this.qw, nextCap);
+
+    this.throttle = growFloat32(this.throttle, nextCap);
+    this.speedKmh = growFloat32(this.speedKmh, nextCap);
+    this.altitudeM = growFloat32(this.altitudeM, nextCap);
+    this.pitchDeg = growFloat32(this.pitchDeg, nextCap);
+    this.rollDeg = growFloat32(this.rollDeg, nextCap);
+    this.headingDeg = growFloat32(this.headingDeg, nextCap);
+    this.flightMode = growUint8(this.flightMode, nextCap);
+    this.motorsArmed = growUint8(this.motorsArmed, nextCap);
+
+    this.droneVisible = growUint8(this.droneVisible, nextCap);
+    this.cameraModeBuf = growUint8(this.cameraModeBuf, nextCap);
+    this.gimbalYaw = growFloat32(this.gimbalYaw, nextCap);
+    this.gimbalPitch = growFloat32(this.gimbalPitch, nextCap);
+    this.gimbalZoom = growUint8(this.gimbalZoom, nextCap);
+    this.flirEnabled = growUint8(this.flirEnabled, nextCap);
+    this.laserActive = growUint8(this.laserActive, nextCap);
+    this.laserDistM = growFloat32(this.laserDistM, nextCap);
+
+    this.afterburner = growFloat32(this.afterburner, nextCap);
+    this.gForce = growFloat32(this.gForce, nextCap);
+    this.aoaDeg = growFloat32(this.aoaDeg, nextCap);
+    this.mach = growFloat32(this.mach, nextCap);
+    this.airspeedKts = growFloat32(this.airspeedKts, nextCap);
+    this.stallWarning = growUint8(this.stallWarning, nextCap);
+    this.sihaFlightMode = growUint8(this.sihaFlightMode, nextCap);
+
+    this.activeWeaponIdx = growUint8(this.activeWeaponIdx, nextCap);
+    this.ammo0 = growUint16(this.ammo0, nextCap);
+    this.ammo1 = growUint16(this.ammo1, nextCap);
+    this.ammo2 = growUint16(this.ammo2, nextCap);
+    this.ammo3 = growUint16(this.ammo3, nextCap);
+
+    this.kamikazeDestroyed = growUint16(this.kamikazeDestroyed, nextCap);
+    this.kamikazeDronesRem = growUint16(this.kamikazeDronesRem, nextCap);
+    this.sihaDestroyed = growUint16(this.sihaDestroyed, nextCap);
+
+    // Samples are contiguous [0..this.capacity-1] before ceiling is reached
+    this.writeIndex = this.capacity;
+    this.capacity = nextCap;
+  }
+
   private pushSample(s: ReplaySampleInput): void {
+    this.growBuffersIfNeeded();
     const idx = this.writeIndex;
     this.px[idx] = s.position.x;
     this.py[idx] = s.position.y;
@@ -655,8 +739,8 @@ export class ReplayManager {
     this.kamikazeDronesRem[idx] = s.kamikazeDronesRem ?? 0;
     this.sihaDestroyed[idx] = s.sihaDestroyed ?? 0;
 
-    this.writeIndex = (this.writeIndex + 1) % CAPACITY;
-    if (this.count < CAPACITY) {
+    this.writeIndex = (this.writeIndex + 1) % this.capacity;
+    if (this.count < this.capacity) {
       this.count++;
     }
     if (this.count > 1) {
@@ -717,9 +801,9 @@ export class ReplayManager {
     const i1 = Math.min(i0 + 1, this.count - 1);
     const alpha = fIdx - i0;
 
-    const oldest = this.count < CAPACITY ? 0 : this.writeIndex;
-    const r0 = (oldest + i0) % CAPACITY;
-    const r1 = (oldest + i1) % CAPACITY;
+    const oldest = this.count < this.capacity ? 0 : this.writeIndex;
+    const r0 = (oldest + i0) % this.capacity;
+    const r1 = (oldest + i1) % this.capacity;
 
     this.posA.set(this.px[r0], this.py[r0], this.pz[r0]);
     this.posB.set(this.px[r1], this.py[r1], this.pz[r1]);
@@ -781,6 +865,7 @@ export class ReplayManager {
         currentTimeSec: 0,
         durationSec: this.getDurationSec(),
         progress: 0,
+        hasFrames: this.hasFrames(),
       };
     }
 
@@ -794,6 +879,7 @@ export class ReplayManager {
       currentTimeSec: Math.round(current * 100) / 100,
       durationSec: Math.round(duration * 100) / 100,
       progress: Math.round(progress * 1000) / 1000,
+      hasFrames: this.hasFrames(),
     };
   }
 }
