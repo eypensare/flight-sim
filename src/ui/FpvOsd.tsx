@@ -286,14 +286,16 @@ export function FpvOsd({
       items: isJetMode
         ? [
             { label: 'Ateş Et', keys: ['Sol Tık', 'Space'] },
-            { label: 'Silah Seç', keys: ['Q', '1-3'] },
+            { label: 'Silah Seç', keys: ['Q', '1-4'] },
             { label: 'Bomba Bırak', keys: ['B'] },
+            { label: 'Flare (Isı Fişeği)', keys: ['X'] },
           ]
         : isSihaMode
           ? [
               { label: 'Mühimmat Ateşle', keys: ['Sol Tık', 'Space'] },
               { label: 'Silah Seç', keys: ['Q', '1-2'] },
               { label: 'Lazer İşaretleme', keys: ['X'] },
+              { label: 'Flare (Isı Fişeği)', keys: ['F'] },
             ]
           : isKamikaze
             ? [

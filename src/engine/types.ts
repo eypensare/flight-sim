@@ -4,7 +4,8 @@ export type AircraftAudioProfile = 'quad' | 'kamikaze_pusher' | 'turboprop' | 'j
 export type AircraftId = 'drone' | 'switchblade600' | 'mq9_reaper' | 'f16c' | 'f22a' | 'a10c';
 export type SihaFlightMode = 'CRUISE' | 'LOITER';
 export type GimbalZoom = 1 | 4 | 8;
-export type WeaponType = 'gbu12' | 'mk82' | 'hellfire' | 'maverick' | 'gun_20mm' | 'gun_30mm';
+export type WeaponType = 'gbu12' | 'mk82' | 'gbu31' | 'hellfire' | 'maverick' | 'gun_20mm' | 'gun_30mm';
+export type MissileLockState = 'NONE' | 'SEEK' | 'ACQ' | 'LOCKED';
 
 export interface WeaponSlotState {
   id: WeaponType;
@@ -76,7 +77,7 @@ export const AIRCRAFT_CATALOG: Record<AircraftId, AircraftCatalogEntry> = {
     modelUrl: `${import.meta.env.BASE_URL}models/f16c.glb`,
     targetSizeM: 15.06,
     roleSummary: 'Çok amaçlı av/bombardıman jeti, yüksek çeviklik & afterburner.',
-    weaponSummary: 'M61 20mm ×510 · Mk-82 ×6 · Maverick ×4',
+    weaponSummary: 'M61 20mm ×510 · Mk-82 ×6 · GBU-31 JDAM ×4 · Maverick ×4',
     isFixedWing: true,
     isJet: true,
   },
@@ -102,7 +103,7 @@ export const AIRCRAFT_CATALOG: Record<AircraftId, AircraftCatalogEntry> = {
     modelUrl: `${import.meta.env.BASE_URL}models/a10c.glb`,
     targetSizeM: 17.53,
     roleSummary: 'Düşük hızlı zırhlı yakın hava destek (CAS) uçağı.',
-    weaponSummary: 'GAU-8 30mm ×1150 · Maverick ×4 · Mk-82 ×6',
+    weaponSummary: 'GAU-8 30mm ×1150 · Maverick ×4 · Mk-82 ×6 · GBU-31 JDAM ×4',
     isFixedWing: true,
     isJet: true,
   },
@@ -137,6 +138,10 @@ export interface AircraftTelemetry {
   weapons?: WeaponSlotState[];
   ccipScreen?: { x: number; y: number; visible: boolean; inRange: boolean };
   lockedTargetScreen?: { x: number; y: number; visible: boolean; distanceM: number };
+  missileLockState?: MissileLockState;
+  missileLockProgress?: number;
+  flareAmmo?: number;
+  flareMaxAmmo?: number;
   fpm?: FpmTelemetry;
   maxG?: number;
   peakMach?: number;

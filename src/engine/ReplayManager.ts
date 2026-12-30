@@ -41,6 +41,7 @@ export interface ReplaySampleInput {
   ammo0?: number;
   ammo1?: number;
   ammo2?: number;
+  ammo3?: number;
   kamikazeDestroyed?: number;
   kamikazeDronesRem?: number;
   sihaDestroyed?: number;
@@ -56,6 +57,16 @@ export interface ReplayExplosionEvent {
 }
 
 export interface ReplayBombDropEvent {
+  time: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+export interface ReplayFlareEvent {
   time: number;
   x: number;
   y: number;
@@ -96,6 +107,7 @@ export interface InterpolatedReplayFrame {
   ammo0: number;
   ammo1: number;
   ammo2: number;
+  ammo3: number;
   kamikazeDestroyed: number;
   kamikazeDronesRem: number;
   sihaDestroyed: number;
@@ -172,6 +184,7 @@ export class ReplayManager {
   private ammo0 = new Uint16Array(CAPACITY);
   private ammo1 = new Uint16Array(CAPACITY);
   private ammo2 = new Uint16Array(CAPACITY);
+  private ammo3 = new Uint16Array(CAPACITY);
 
   private kamikazeDestroyed = new Uint16Array(CAPACITY);
   private kamikazeDronesRem = new Uint16Array(CAPACITY);
@@ -184,6 +197,7 @@ export class ReplayManager {
   private explosionEvents: ReplayExplosionEvent[] = [];
   private bombDropEvents: ReplayBombDropEvent[] = [];
   private projectileFireEvents: ReplayProjectileEvent[] = [];
+  private flareEvents: ReplayFlareEvent[] = [];
 
   private active = false;
   private paused = false;
@@ -226,6 +240,7 @@ export class ReplayManager {
     ammo0: 0,
     ammo1: 0,
     ammo2: 0,
+    ammo3: 0,
     kamikazeDestroyed: 0,
     kamikazeDronesRem: 0,
     sihaDestroyed: 0,
@@ -239,6 +254,7 @@ export class ReplayManager {
     this.explosionEvents = [];
     this.bombDropEvents = [];
     this.projectileFireEvents = [];
+    this.flareEvents = [];
     this.active = false;
     this.paused = false;
     this.playbackTimeSec = 0;
@@ -292,6 +308,20 @@ export class ReplayManager {
       vx,
       vy,
       vz,
+    });
+    this.pruneOldEvents();
+  }
+
+  public recordFlare(pos: THREE.Vector3, vel: THREE.Vector3): void {
+    if (this.active) return;
+    this.flareEvents.push({
+      time: this.recordedTimeSec,
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      vx: vel.x,
+      vy: vel.y,
+      vz: vel.z,
     });
     this.pruneOldEvents();
   }
@@ -361,6 +391,56 @@ export class ReplayManager {
         this.projectileFireEvents.splice(0, dropCount);
       }
     }
+
+    if (this.flareEvents.length > 0) {
+      let dropCount = 0;
+      while (
+        dropCount < this.flareEvents.length &&
+        this.flareEvents[dropCount].time < minValidTime
+      ) {
+        dropCount++;
+      }
+      if (dropCount > 0) {
+        this.flareEvents.splice(0, dropCount);
+      }
+    }
+  }
+
+  public getAllFlareEventsNormalized(): ReplayFlareEvent[] {
+    if (this.count < 2 || this.flareEvents.length === 0) return [];
+    const duration = this.getDurationSec();
+    const windowStart = this.recordedTimeSec - duration;
+    const result: ReplayFlareEvent[] = [];
+    for (const ev of this.flareEvents) {
+      const rel = ev.time - windowStart;
+      if (rel >= 0 && rel <= duration + 0.05) {
+        result.push({ ...ev, time: clamp(rel, 0, duration) });
+      }
+    }
+    return result;
+  }
+
+  public getFlareEventsInWindow(
+    prevTimeSec: number,
+    currTimeSec: number
+  ): ReplayFlareEvent[] {
+    if (!this.active || this.count < 2 || this.flareEvents.length === 0) return [];
+    const duration = this.getDurationSec();
+    const windowStart = this.recordedTimeSec - duration;
+    const hits: ReplayFlareEvent[] = [];
+    const wrapped = currTimeSec < prevTimeSec;
+    for (const ev of this.flareEvents) {
+      const rel = ev.time - windowStart;
+      if (rel < 0 || rel > duration) continue;
+      if (!wrapped) {
+        if (rel > prevTimeSec && rel <= currTimeSec) {
+          hits.push({ ...ev, time: rel });
+        }
+      } else if (rel > prevTimeSec || rel <= currTimeSec) {
+        hits.push({ ...ev, time: rel });
+      }
+    }
+    return hits;
   }
 
   public getAllProjectileFireEventsNormalized(): ReplayProjectileEvent[] {
@@ -569,6 +649,7 @@ export class ReplayManager {
     this.ammo0[idx] = s.ammo0 ?? 0;
     this.ammo1[idx] = s.ammo1 ?? 0;
     this.ammo2[idx] = s.ammo2 ?? 0;
+    this.ammo3[idx] = s.ammo3 ?? 0;
 
     this.kamikazeDestroyed[idx] = s.kamikazeDestroyed ?? 0;
     this.kamikazeDronesRem[idx] = s.kamikazeDronesRem ?? 0;
@@ -683,6 +764,7 @@ export class ReplayManager {
     this.outFrame.ammo0 = this.ammo0[r0];
     this.outFrame.ammo1 = this.ammo1[r0];
     this.outFrame.ammo2 = this.ammo2[r0];
+    this.outFrame.ammo3 = this.ammo3[r0];
 
     this.outFrame.kamikazeDestroyed = this.kamikazeDestroyed[r0];
     this.outFrame.kamikazeDronesRem = this.kamikazeDronesRem[r0];

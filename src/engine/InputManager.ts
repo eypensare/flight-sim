@@ -35,6 +35,7 @@ export interface InputCallbacks {
   onToggleFlir?: () => void;
   onToggleLoiter?: () => void;
   onToggleLaser?: () => void;
+  onDeployFlares?: () => void;
   onCycleWeapon?: () => void;
   onSelectWeaponSlot?: (index: number) => void;
   onDropBomb?: () => void;
@@ -350,6 +351,17 @@ export class InputManager {
     }
   }
 
+  public triggerFlare(): void {
+    this.callbacks.onUserGesture?.();
+    if (
+      this.isPlaying &&
+      !this.isReplayActive &&
+      (this.platformCategory === 'siha' || this.platformCategory === 'jet')
+    ) {
+      this.callbacks.onDeployFlares?.();
+    }
+  }
+
   public triggerPause(): void {
     this.callbacks.onUserGesture?.();
     this.callbacks.onPause?.();
@@ -535,8 +547,16 @@ export class InputManager {
         }
         return;
       }
+      if (e.code === 'Digit4' && this.isPlaying) {
+        if (this.platformCategory === 'jet') {
+          this.callbacks.onSelectWeaponSlot?.(3);
+        }
+        return;
+      }
       if (e.code === 'KeyF' && this.isPlaying) {
-        if (this.platformCategory === 'fpv' || this.platformCategory === 'kamikaze') {
+        if (this.platformCategory === 'jet' || this.platformCategory === 'siha') {
+          this.callbacks.onDeployFlares?.();
+        } else if (this.platformCategory === 'fpv' || this.platformCategory === 'kamikaze') {
           this.callbacks.onToggleHeadlight?.();
         }
         return;
@@ -550,7 +570,9 @@ export class InputManager {
         return;
       }
       if (e.code === 'KeyX' && this.isPlaying) {
-        if (this.platformCategory === 'siha') {
+        if (this.platformCategory === 'jet') {
+          this.callbacks.onDeployFlares?.();
+        } else if (this.platformCategory === 'siha') {
           this.callbacks.onToggleLaser?.();
         } else if (this.platformCategory === 'fpv' || this.platformCategory === 'kamikaze') {
           this.callbacks.onAdjustCameraTilt?.(5);

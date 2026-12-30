@@ -20,6 +20,7 @@ const WEAPON_SHORT_LABELS: Record<WeaponType, string> = {
   gun_30mm: '30MM',
   gbu12: 'GBU-12',
   mk82: 'MK-82',
+  gbu31: 'GBU-31',
   maverick: 'AGM-65',
   hellfire: 'AGM-114',
 };
@@ -156,6 +157,9 @@ export function JetHud({
   const aoaColor = Math.abs(aoaVal) >= 18 ? HUD_RED : Math.abs(aoaVal) >= 13 ? HUD_AMBER : HUD_GREEN;
 
   const isGun = ac?.activeWeapon === 'gun_20mm' || ac?.activeWeapon === 'gun_30mm';
+  const isMissile = ac?.activeWeapon === 'maverick' || ac?.activeWeapon === 'hellfire';
+  const lockState = ac?.missileLockState ?? 'NONE';
+  const lockProgress = ac?.missileLockProgress ?? 0;
   const ccipVisible = Boolean(ac?.ccipScreen?.visible);
   const ccipX = ac?.ccipScreen?.x ?? 50;
   const ccipY = ac?.ccipScreen?.y ?? 50;
@@ -271,19 +275,31 @@ export function JetHud({
 
   // Right-side mirrored block status & telemetry
   const weaponReadout = formatCompactWeapon(ac);
+  const flareReadout = ac?.flareAmmo !== undefined ? `FLR ${ac.flareAmmo}` : '';
   let statusText = 'ARM';
   let statusColor = HUD_GREEN;
   let statusOpacity = 0.92;
   if (ac?.stallWarning) {
     statusText = 'STALL';
     statusColor = HUD_RED;
-  } else if (ccipVisible && ccipInRange) {
-    statusText = 'IN RNG';
-    statusColor = HUD_AMBER;
   } else if (!telemetry.motorsArmed) {
     statusText = 'SAFE';
     statusColor = HUD_GREEN;
     statusOpacity = 0.7;
+  } else if (isMissile) {
+    if (lockState === 'LOCKED') {
+      statusText = 'LOCK RDY';
+      statusColor = HUD_AMBER;
+    } else if (lockState === 'ACQ') {
+      statusText = 'ACQ...';
+      statusColor = HUD_AMBER;
+    } else {
+      statusText = 'SEEK';
+      statusColor = HUD_GREEN;
+    }
+  } else if (ccipVisible && ccipInRange) {
+    statusText = 'IN RNG';
+    statusColor = HUD_AMBER;
   }
 
   const hasTargets = (siha?.targetsRemaining ?? 0) > 0 || Boolean(ac?.lockedTargetScreen?.visible);
@@ -888,7 +904,7 @@ export function JetHud({
                 fontWeight="600"
                 textAnchor="start"
               >
-                {statusText}
+                {statusText}{flareReadout ? ` · ${flareReadout}` : ''}
               </text>
               <text x="192" y="31" fill={HUD_GREEN} fontSize="10.5" fontWeight="600" textAnchor="start">
                 {rangeText}
@@ -917,8 +933,8 @@ export function JetHud({
         </svg>
       </div>
 
-      {/* Bomb Fall Line connecting exact FPM screen coordinates to CCIP pipper (cockpit camera only) */}
-      {isCockpit && ccipVisible && !isGun && (
+      {/* Bomb Fall Line connecting exact FPM screen coordinates to CCIP pipper (cockpit camera, non-missile) */}
+      {isCockpit && ccipVisible && !isGun && !isMissile && (
         <svg className="fixed inset-0 w-full h-full pointer-events-none" aria-hidden="true">
           {!isTouchDevice && (
             <defs>
@@ -941,8 +957,8 @@ export function JetHud({
         </svg>
       )}
 
-      {/* Projected 2D CCIP Pipper (frameless, no IN RNG box) */}
-      {ccipVisible && (
+      {/* Projected 2D CCIP Pipper (hidden for guided missiles which use the tactical lock box) */}
+      {ccipVisible && !isMissile && (
         <div
           className="fixed -translate-x-1/2 -translate-y-1/2 pointer-events-none"
           style={{ left: `${ccipX}%`, top: `${ccipY}%` }}
@@ -985,41 +1001,130 @@ export function JetHud({
         </div>
       )}
 
-      {/* Projected Target Lock Diamond (frameless distance label at bottom-right corner) */}
-      {lockScreen?.visible && (
-        <div
-          className="fixed -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-          style={{ left: `${lockScreen.x}%`, top: `${lockScreen.y}%` }}
-        >
-          <div className="relative w-7 h-7">
-            <svg viewBox="-14 -14 28 28" className="w-7 h-7 overflow-visible" aria-hidden="true">
-              {!isTouchDevice && (
-                <defs>
-                  <filter id="jet-lock-shadow" x="-30%" y="-30%" width="160%" height="160%">
-                    <feDropShadow dx="0" dy="0.8" stdDeviation="0.7" floodColor="#000000" floodOpacity="0.9" />
-                  </filter>
-                </defs>
-              )}
-              <polygon
-                points="0,-11 11,0 0,11 -11,0"
-                fill="none"
-                stroke={ccipInRange ? HUD_AMBER : HUD_GREEN}
-                strokeWidth="1.35"
-                filter={isTouchDevice ? undefined : 'url(#jet-lock-shadow)'}
-              />
-            </svg>
-            <span
-              className="absolute left-1/2 top-1/2 translate-x-[9px] translate-y-[6px] text-[10px] font-mono font-semibold tabular-nums leading-none whitespace-nowrap"
-              style={{
-                color: ccipInRange ? HUD_AMBER : HUD_GREEN,
-                opacity: lockLabelOpacity,
-                textShadow: HUD_TEXT_SHADOW,
-              }}
-            >
-              {lockScreen.distanceM}m
-            </span>
-          </div>
+      {/* AGM-65 Maverick / Guided Missile Central SEEK FOV Bracket (no target locked yet) */}
+      {isMissile && lockState === 'SEEK' && (
+        <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center">
+          <svg viewBox="-46 -46 92 92" className="w-24 h-24 overflow-visible" aria-hidden="true">
+            <g stroke={HUD_GREEN} strokeWidth="1.35" strokeOpacity="0.82" fill="none">
+              <path d="M -36,-22 L -36,-36 L -22,-36" />
+              <path d="M 22,-36 L 36,-36 L 36,-22" />
+              <path d="M -36,22 L -36,36 L -22,36" />
+              <path d="M 22,36 L 36,36 L 36,22" />
+              <circle cx="0" cy="0" r="2.2" fill={HUD_GREEN} stroke="none" />
+            </g>
+          </svg>
+          <span
+            className="mt-1 text-[10px] font-mono font-bold tracking-[0.22em]"
+            style={{ color: HUD_GREEN, textShadow: HUD_TEXT_SHADOW }}
+          >
+            SEEK
+          </span>
         </div>
+      )}
+
+      {/* Projected Target Lock Box (AGM-65 ACQ / LOCK·RDY) OR Standard Target Diamond */}
+      {lockScreen?.visible && (
+        isMissile && (lockState === 'ACQ' || lockState === 'LOCKED') ? (
+          <div
+            className="fixed -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+            style={{ left: `${lockScreen.x}%`, top: `${lockScreen.y}%` }}
+          >
+            <div className="relative flex flex-col items-center">
+              <span
+                className="mb-1 px-1.5 py-0.5 rounded-sm bg-black/55 border text-[9px] font-mono font-bold tracking-[0.18em] leading-none whitespace-nowrap"
+                style={{
+                  color: HUD_AMBER,
+                  borderColor: lockState === 'LOCKED' ? 'rgba(251,191,36,0.9)' : 'rgba(251,191,36,0.45)',
+                  textShadow: HUD_TEXT_SHADOW,
+                }}
+              >
+                {lockState === 'LOCKED' ? 'LOCK · RDY' : 'ACQ'}
+              </span>
+              {(() => {
+                const half = lockState === 'LOCKED' ? 15 : 26 - Math.max(0, Math.min(1, lockProgress)) * 11;
+                const corner = 7;
+                return (
+                  <svg viewBox="-32 -32 64 64" className="w-16 h-16 overflow-visible" aria-hidden="true">
+                    {!isTouchDevice && (
+                      <defs>
+                        <filter id="jet-lock-shadow" x="-30%" y="-30%" width="160%" height="160%">
+                          <feDropShadow dx="0" dy="0.8" stdDeviation="0.7" floodColor="#000000" floodOpacity="0.9" />
+                        </filter>
+                      </defs>
+                    )}
+                    <g
+                      stroke={HUD_AMBER}
+                      strokeWidth={lockState === 'LOCKED' ? '1.8' : '1.4'}
+                      fill="none"
+                      filter={isTouchDevice ? undefined : 'url(#jet-lock-shadow)'}
+                    >
+                      {lockState === 'LOCKED' ? (
+                        <>
+                          <rect x={-half} y={-half} width={half * 2} height={half * 2} />
+                          <line x1={-half - 7} y1="0" x2={-half} y2="0" />
+                          <line x1={half} y1="0" x2={half + 7} y2="0" />
+                          <line x1="0" y1={-half - 7} x2="0" y2={-half} />
+                          <line x1="0" y1={half} x2="0" y2={half + 7} />
+                          <polygon points="0,-5 5,0 0,5 -5,0" strokeWidth="1.2" />
+                        </>
+                      ) : (
+                        <>
+                          <path d={`M ${-half},${-half + corner} L ${-half},${-half} L ${-half + corner},${-half}`} />
+                          <path d={`M ${half - corner},${-half} L ${half},${-half} L ${half},${-half + corner}`} />
+                          <path d={`M ${-half},${half - corner} L ${-half},${half} L ${-half + corner},${half}`} />
+                          <path d={`M ${half - corner},${half} L ${half},${half} L ${half},${half - corner}`} />
+                        </>
+                      )}
+                    </g>
+                  </svg>
+                );
+              })()}
+              <span
+                className="mt-0.5 text-[10px] font-mono font-bold tabular-nums leading-none whitespace-nowrap"
+                style={{
+                  color: HUD_AMBER,
+                  textShadow: HUD_TEXT_SHADOW,
+                }}
+              >
+                {lockScreen.distanceM}m
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div
+            className="fixed -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+            style={{ left: `${lockScreen.x}%`, top: `${lockScreen.y}%` }}
+          >
+            <div className="relative w-7 h-7">
+              <svg viewBox="-14 -14 28 28" className="w-7 h-7 overflow-visible" aria-hidden="true">
+                {!isTouchDevice && (
+                  <defs>
+                    <filter id="jet-lock-shadow" x="-30%" y="-30%" width="160%" height="160%">
+                      <feDropShadow dx="0" dy="0.8" stdDeviation="0.7" floodColor="#000000" floodOpacity="0.9" />
+                    </filter>
+                  </defs>
+                )}
+                <polygon
+                  points="0,-11 11,0 0,11 -11,0"
+                  fill="none"
+                  stroke={ccipInRange ? HUD_AMBER : HUD_GREEN}
+                  strokeWidth="1.35"
+                  filter={isTouchDevice ? undefined : 'url(#jet-lock-shadow)'}
+                />
+              </svg>
+              <span
+                className="absolute left-1/2 top-1/2 translate-x-[9px] translate-y-[6px] text-[10px] font-mono font-semibold tabular-nums leading-none whitespace-nowrap"
+                style={{
+                  color: ccipInRange ? HUD_AMBER : HUD_GREEN,
+                  opacity: lockLabelOpacity,
+                  textShadow: HUD_TEXT_SHADOW,
+                }}
+              >
+                {lockScreen.distanceM}m
+              </span>
+            </div>
+          </div>
+        )
       )}
 
       {/* Transient Bottom-Center Weapon Switch Toast */}

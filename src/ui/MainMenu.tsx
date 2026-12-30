@@ -419,8 +419,8 @@ export function MainMenu({
                     </div>
                     <div className="text-[11px] text-zinc-400">
                       {category === 'siha'
-                        ? 'L: Cruise/Loiter · G: Alt Gimbal · T: EO/FLIR · V: Zoom'
-                        : 'W/S: Gaz/AB · Q / 1-3: Silah · Sol Tık / Space: Ateş'}
+                        ? 'L: Cruise/Loiter · G: Alt Gimbal · T: EO/FLIR · F: Flare'
+                        : 'W/S: Gaz/AB · Q / 1-4: Silah · X: Flare · Sol Tık / Space: Ateş'}
                     </div>
                   </div>
                 )}

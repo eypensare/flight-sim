@@ -48,13 +48,18 @@ interface PooledExplosion {
   positions: Float32Array;
   flashMesh: THREE.Mesh;
   flashMat: THREE.MeshBasicMaterial;
+  shockRingMesh: THREE.Mesh;
+  shockRingMat: THREE.MeshBasicMaterial;
+  shockDomeMesh: THREE.Mesh;
+  shockDomeMat: THREE.MeshBasicMaterial;
   light: THREE.PointLight;
   age: number;
   duration: number;
+  scale: number;
 }
 
-const EXPLOSION_POOL_SIZE = 4;
-const EXPLOSION_PARTICLE_COUNT = 72;
+const EXPLOSION_POOL_SIZE = 6;
+const EXPLOSION_PARTICLE_COUNT = 110;
 
 function segmentToSphereSq(
   ax: number,
@@ -97,6 +102,8 @@ export class KamikazeManager {
   private bombs: SihaBomb[] = [];
   private replayBombs: SihaBomb[] = [];
   private sharedFlashSphereGeo = new THREE.SphereGeometry(1.4, 12, 10);
+  private sharedShockRingGeo = new THREE.RingGeometry(0.80, 1.0, 48);
+  private sharedShockDomeGeo = new THREE.SphereGeometry(1.0, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.52);
   private tmpBombDir = new THREE.Vector3();
   private tmpBombQuat = new THREE.Quaternion();
   private tmpBombStep = new THREE.Vector3();
@@ -218,6 +225,7 @@ export class KamikazeManager {
     this.scene.add(this.root);
 
     this.particleTexture = this.createRadialParticleTexture();
+    this.sharedShockRingGeo.rotateX(-Math.PI / 2);
 
     // Build SİHA CCIP ground impact ring
     this.ccipGroup = new THREE.Group();
@@ -324,6 +332,29 @@ export class KamikazeManager {
       const flashMesh = new THREE.Mesh(this.sharedFlashSphereGeo, flashMat);
       group.add(flashMesh);
 
+      const shockRingMat = new THREE.MeshBasicMaterial({
+        color: 0xfff0d4,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const shockRingMesh = new THREE.Mesh(this.sharedShockRingGeo, shockRingMat);
+      shockRingMesh.position.y = 0.35;
+      group.add(shockRingMesh);
+
+      const shockDomeMat = new THREE.MeshBasicMaterial({
+        color: 0xffe8c2,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const shockDomeMesh = new THREE.Mesh(this.sharedShockDomeGeo, shockDomeMat);
+      group.add(shockDomeMesh);
+
       const light = new THREE.PointLight(0xff7a29, 0, 115, 1.35);
       group.add(light);
 
@@ -337,9 +368,14 @@ export class KamikazeManager {
         positions,
         flashMesh,
         flashMat,
+        shockRingMesh,
+        shockRingMat,
+        shockDomeMesh,
+        shockDomeMat,
         light,
         age: 0,
         duration: 1.55,
+        scale: 1.0,
       });
     }
   }
@@ -1281,34 +1317,42 @@ export class KamikazeManager {
       );
     }
 
-    const s = Math.max(0.5, Math.min(1.6, scale));
+    const s = Math.max(0.4, Math.min(3.6, scale));
     slot.active = true;
     slot.age = 0;
-    slot.duration = 1.55;
+    slot.scale = s;
+    slot.duration = s >= 2.5 ? 3.1 : 1.55 + (s - 1.0) * 0.35;
     slot.group.position.copy(worldPos);
     slot.group.visible = true;
 
     for (let i = 0; i < EXPLOSION_PARTICLE_COUNT; i++) {
       const i3 = i * 3;
-      slot.positions[i3] = (Math.random() - 0.5) * 0.75 * s;
-      slot.positions[i3 + 1] = (Math.random() - 0.5) * 0.75 * s;
-      slot.positions[i3 + 2] = (Math.random() - 0.5) * 0.75 * s;
+      slot.positions[i3] = (Math.random() - 0.5) * 0.9 * s;
+      slot.positions[i3 + 1] = (Math.random() - 0.5) * 0.9 * s;
+      slot.positions[i3 + 2] = (Math.random() - 0.5) * 0.9 * s;
 
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
-      const speed = (7 + Math.random() * 27) * s;
+      const speed = (7 + Math.random() * 27) * Math.pow(s, 0.78);
 
       slot.velocities[i3] = Math.sin(phi) * Math.cos(theta) * speed;
-      slot.velocities[i3 + 1] = (Math.abs(Math.cos(phi)) * speed * 0.95 + 2.5);
+      slot.velocities[i3 + 1] = (Math.abs(Math.cos(phi)) * speed * 1.05 + 2.8 * s);
       slot.velocities[i3 + 2] = Math.sin(phi) * Math.sin(theta) * speed;
     }
 
     const posAttr = slot.points.geometry.getAttribute('position') as THREE.BufferAttribute;
     posAttr.needsUpdate = true;
 
+    slot.pointsMat.size = 2.45 * Math.pow(s, 0.55);
     slot.pointsMat.opacity = 1.0;
     slot.flashMesh.scale.setScalar(s);
     slot.flashMat.opacity = 0.95;
+    slot.shockRingMesh.scale.setScalar(1.2 * s);
+    slot.shockRingMat.opacity = s >= 1.2 ? 0.85 : 0.45;
+    slot.shockDomeMesh.visible = s >= 1.0;
+    slot.shockDomeMesh.scale.setScalar(0.8 * s);
+    slot.shockDomeMat.opacity = s >= 2.0 ? 0.42 : s >= 1.2 ? 0.24 : 0.0;
+    slot.light.distance = 115 * s;
     slot.light.intensity = 210 * s;
   }
 
@@ -1387,15 +1431,36 @@ export class KamikazeManager {
 
       ex.pointsMat.opacity = Math.max(0, 1 - u * u);
 
-      const flashU = Math.min(1, ex.age / 0.52);
-      ex.flashMesh.scale.setScalar(1 + flashU * 8.5);
+      const s = ex.scale;
+      const flashDur = s >= 2.5 ? 1.15 : 0.52;
+      const flashU = Math.min(1, ex.age / flashDur);
+      ex.flashMesh.scale.setScalar((1 + flashU * 8.5) * s);
       ex.flashMat.opacity = Math.max(0, (1 - flashU) * 0.95);
-      ex.light.intensity = Math.max(0, (1 - Math.min(1, ex.age / 0.9)) * 210);
+
+      const ringDur = s >= 2.5 ? 1.55 : 0.75;
+      const ringU = Math.min(1, ex.age / ringDur);
+      const ringEase = 1 - Math.pow(1 - ringU, 2.2);
+      ex.shockRingMesh.scale.setScalar((1.2 + ringEase * 16.5) * s);
+      ex.shockRingMat.opacity = Math.max(0, (1 - ringU) * (s >= 1.2 ? 0.85 : 0.45));
+
+      if (ex.shockDomeMesh.visible) {
+        const domeDur = s >= 2.5 ? 1.35 : 0.65;
+        const domeU = Math.min(1, ex.age / domeDur);
+        const domeEase = 1 - Math.pow(1 - domeU, 2.0);
+        ex.shockDomeMesh.scale.setScalar((0.8 + domeEase * 11.5) * s);
+        const baseDomeOp = s >= 2.0 ? 0.42 : s >= 1.2 ? 0.24 : 0.0;
+        ex.shockDomeMat.opacity = Math.max(0, (1 - domeU) * baseDomeOp);
+      }
+
+      const lightDur = s >= 2.5 ? 1.65 : 0.9;
+      ex.light.intensity = Math.max(0, (1 - Math.min(1, ex.age / lightDur)) * 210 * s);
 
       if (ex.age >= ex.duration) {
         ex.active = false;
         ex.group.visible = false;
         ex.light.intensity = 0;
+        ex.shockRingMat.opacity = 0;
+        ex.shockDomeMat.opacity = 0;
       }
     }
   }
@@ -1818,7 +1883,9 @@ export class KamikazeManager {
     recordTimeSec = 0
   ): BombImpactResult {
     this.lastExplosionPos.copy(worldPos);
-    this.spawnExplosion(worldPos);
+    const visualScale =
+      blastRadius >= 35 ? 3.2 : blastRadius >= 15 ? 1.25 : blastRadius >= 10 ? 1.0 : 0.45;
+    this.spawnExplosion(worldPos, visualScale);
 
     let destroyedNow = 0;
     const rSq = blastRadius * blastRadius;
@@ -2224,10 +2291,14 @@ export class KamikazeManager {
       ex.points.geometry.dispose();
       ex.pointsMat.dispose();
       ex.flashMat.dispose();
+      ex.shockRingMat.dispose();
+      ex.shockDomeMat.dispose();
       this.root.remove(ex.group);
     }
     this.explosionPool = [];
     this.sharedFlashSphereGeo.dispose();
+    this.sharedShockRingGeo.dispose();
+    this.sharedShockDomeGeo.dispose();
     this.disposeObject3D(this.ccipGroup);
     this.root.remove(this.ccipGroup);
     this.scene.remove(this.root);
