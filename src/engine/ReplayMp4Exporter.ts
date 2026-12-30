@@ -32,7 +32,7 @@ export interface OfflineMp4ExportParams {
     dt: number,
     frameExplosions: ReplayExplosionEvent[]
   ) => HTMLCanvasElement | void;
-  onProgress: (progress01: number) => void;
+  onProgress: (progress01: number, etaSec?: number | null) => void;
   onStageChange?: (stage: ReplayExportStage, label: string) => void;
   isCancelled: () => boolean;
 }
@@ -303,7 +303,7 @@ export async function exportReplayMp4Offline(
   }
 
   onStageChange?.('preparing', 'Ses ve sahne hazırlanıyor');
-  onProgress(0.01);
+  onProgress(0.01, null);
 
   const audioConfig = await pickSupportedAacConfig();
   let renderedAudio: AudioBuffer | null = null;
@@ -386,7 +386,14 @@ export async function exportReplayMp4Offline(
   let lastReportedPct = -1;
 
   onStageChange?.('rendering_frames', 'Kareler işleniyor');
-  onProgress(0.03);
+  onProgress(0.03, null);
+
+  const renderStartMs = performance.now();
+  let lastRateSampleMs = renderStartMs;
+  let lastRateSampleFrame = 0;
+  let emaSecPerFrame = 0;
+  let currentEtaSec: number | null = null;
+  let lastEtaEmitMs = renderStartMs;
 
   try {
     for (let i = 0; i < totalFrames; i++) {
@@ -430,15 +437,51 @@ export async function exportReplayMp4Offline(
       framesSinceYield++;
       const nowMs = performance.now();
       if (framesSinceYield >= 5 || nowMs - lastYieldMs >= 14 || i === totalFrames - 1) {
+        const doneFrames = i + 1;
+        const remainingFrames = Math.max(0, totalFrames - doneFrames);
+        const elapsedSec = (nowMs - renderStartMs) / 1000;
+
+        if (nowMs - lastRateSampleMs >= 220 && doneFrames > lastRateSampleFrame) {
+          const winSec = (nowMs - lastRateSampleMs) / 1000;
+          const winFrames = doneFrames - lastRateSampleFrame;
+          const instSecPerFrame = winSec / winFrames;
+          emaSecPerFrame =
+            emaSecPerFrame <= 0
+              ? elapsedSec / doneFrames
+              : emaSecPerFrame * 0.72 + instSecPerFrame * 0.28;
+          lastRateSampleMs = nowMs;
+          lastRateSampleFrame = doneFrames;
+        }
+
+        let etaChanged = false;
+        if (remainingFrames === 0) {
+          if (currentEtaSec !== 0.4) {
+            currentEtaSec = 0.4;
+            etaChanged = true;
+          }
+        } else if (elapsedSec >= 0.9 && doneFrames >= 6) {
+          if (currentEtaSec === null || nowMs - lastEtaEmitMs >= 500) {
+            const spf =
+              emaSecPerFrame > 0 ? emaSecPerFrame : elapsedSec / doneFrames;
+            const rawEta = remainingFrames * spf + (hasAudio ? 0.35 : 0.1);
+            const nextEta = rawEta < 1 ? 0.5 : Math.round(rawEta);
+            if (nextEta !== currentEtaSec) {
+              currentEtaSec = nextEta;
+              etaChanged = true;
+            }
+            lastEtaEmitMs = nowMs;
+          }
+        }
+
         const maxFramePct = hasAudio ? 0.88 : 0.96;
         const pct = Math.min(
           maxFramePct,
-          0.03 + ((i + 1) / totalFrames) * (maxFramePct - 0.03)
+          0.03 + (doneFrames / totalFrames) * (maxFramePct - 0.03)
         );
         const intPct = Math.round(pct * 100);
-        if (intPct !== lastReportedPct || i === totalFrames - 1) {
+        if (intPct !== lastReportedPct || etaChanged || i === totalFrames - 1) {
           lastReportedPct = intPct;
-          onProgress(pct);
+          onProgress(pct, currentEtaSec);
         }
         await yieldToBrowserFrame();
         framesSinceYield = 0;
@@ -449,7 +492,7 @@ export async function exportReplayMp4Offline(
     // Encode offline-rendered AAC audio track if supported
     if (audioEncoder && renderedAudio && !isCancelled()) {
       onStageChange?.('encoding_audio', 'Ses birleştiriliyor');
-      onProgress(0.89);
+      onProgress(0.89, 0.4);
       const numChannels = renderedAudio.numberOfChannels;
       const sampleRate = renderedAudio.sampleRate;
       const totalSamples = renderedAudio.length;
@@ -487,7 +530,7 @@ export async function exportReplayMp4Offline(
           const intPct = Math.round(pct * 100);
           if (intPct !== lastReportedPct) {
             lastReportedPct = intPct;
-            onProgress(pct);
+            onProgress(pct, 0.4);
           }
           await yieldToBrowserFrame();
           lastYieldMs = performance.now();
@@ -498,7 +541,7 @@ export async function exportReplayMp4Offline(
     }
 
     onStageChange?.('finalizing', 'Dosya hazırlanıyor');
-    onProgress(0.98);
+    onProgress(0.98, 0.3);
     await videoEncoder.flush();
     videoEncoder.close();
 
@@ -507,7 +550,7 @@ export async function exportReplayMp4Offline(
 
     muxer.finalize();
     onStageChange?.('done', 'Dosya indirildi');
-    onProgress(1);
+    onProgress(1, 0);
     return new Blob([target.buffer], { type: 'video/mp4' });
   } catch (err) {
     try {
