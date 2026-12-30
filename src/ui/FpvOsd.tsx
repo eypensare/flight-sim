@@ -33,6 +33,7 @@ interface FpvOsdProps {
   onExitReplay: () => void;
   onSeekReplay: (progress01: number) => void;
   onCycleCamera: () => void;
+  onToggleHud: () => void;
   onStartReplayExport: (
     resolution: ReplayExportResolution,
     fps: ReplayExportFps,
@@ -53,6 +54,7 @@ export function FpvOsd({
   onExitReplay,
   onSeekReplay,
   onCycleCamera,
+  onToggleHud,
   onStartReplayExport,
   onCancelReplayExport,
 }: FpvOsdProps): React.ReactElement {
@@ -348,10 +350,10 @@ export function FpvOsd({
         canLockPointer ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
       }`}
     >
-      {!isJetMode && !isSihaMode && (
+      {!isJetMode && !isSihaMode && !hudHidden && (
         <FpvAnalogOverlay telemetry={telemetry} isFpv={isFpvCam} isTouchDevice={isTouchDevice} />
       )}
-      {isSihaMode && <SihaGimbalOverlay isGimbal={isGimbal} />}
+      {isSihaMode && !hudHidden && <SihaGimbalOverlay isGimbal={isGimbal} />}
 
       <BaseHud
         telemetry={telemetry}
@@ -378,6 +380,7 @@ export function FpvOsd({
         onExitReplay={onExitReplay}
         onSeekReplay={onSeekReplay}
         onCycleCamera={onCycleCamera}
+        onToggleHud={onToggleHud}
         onStartReplayExport={onStartReplayExport}
         onCancelReplayExport={onCancelReplayExport}
         showShortcuts={showShortcuts}
