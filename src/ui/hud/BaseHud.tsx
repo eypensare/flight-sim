@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   REPLAY_FPS_OPTIONS,
   REPLAY_RESOLUTION_OPTIONS,
@@ -13,6 +13,15 @@ import { ShortcutDock, type ShortcutDockGroup } from './ShortcutDock';
 
 const INFINITY_PATH =
   'M 110,48 C 132,18 192,18 192,48 C 192,78 132,78 110,48 C 88,18 28,18 28,48 C 28,78 88,78 110,48 Z';
+
+function formatClipSec(sec: number): string {
+  const safe = Math.max(0, sec);
+  return `${safe < 10 ? '0' : ''}${safe.toFixed(1)}s`;
+}
+
+function clamp01(v: number): number {
+  return Math.min(1, Math.max(0, v));
+}
 
 export const OSD_TEXT_STYLE: React.CSSProperties = {
   color: '#fafafa',
@@ -71,6 +80,12 @@ interface BaseHudProps {
   onChangeExportFormat: (f: ReplayExportFormat) => void;
   onChangeExportRange: (range: ReplayExportRange) => void;
   onToggleReplayPause: () => void;
+  onSetReplayPaused: (paused: boolean) => void;
+  onSetReplayTrim: (
+    inProgress01: number,
+    outProgress01: number,
+    editedHandle?: 'in' | 'out'
+  ) => void;
   onExitReplay: () => void;
   onSeekReplay: (progress01: number) => void;
   onCycleCamera: () => void;
@@ -109,6 +124,8 @@ export function BaseHud({
   onChangeExportFormat,
   onChangeExportRange,
   onToggleReplayPause,
+  onSetReplayPaused,
+  onSetReplayTrim,
   onExitReplay,
   onSeekReplay,
   onCycleCamera,
@@ -128,25 +145,133 @@ export function BaseHud({
   const isRecording = exportStatus === 'recording' || Boolean(exportState?.recording);
   const showExportOverlay = isReplay && exportStatus !== 'idle';
   const exportPct = Math.min(100, Math.max(0, Math.round((exportState?.progress ?? 0) * 100)));
+  const durationSec = Math.max(0.1, replay?.durationSec ?? 0);
   const isLongReplay = (replay?.durationSec ?? 0) > 30;
-  const effectiveRange: ReplayExportRange = isLongReplay ? exportRange : 'full';
-  const blurClass = isTouchDevice ? '' : 'backdrop-blur-md';
+  const trimIn = clamp01(replay?.trimInProgress ?? 0);
+  const trimOut = clamp01(replay?.trimOutProgress ?? 1);
+  const trimStartSec = replay?.trimStartSec ?? 0;
+  const trimEndSec = replay?.trimEndSec ?? (replay?.durationSec ?? 0);
+  const clipDurSec = Math.max(0, trimEndSec - trimStartSec);
+  const playhead = clamp01(replay?.progress ?? 0);
+  const effectiveRange: ReplayExportRange =
+    exportRange === 'custom' ? 'custom' : isLongReplay ? exportRange : 'full';
+  const blurClass = isTouchDevice || showExportOverlay ? '' : 'backdrop-blur-md';
+
+  const timelineTrackRef = useRef<HTMLDivElement | null>(null);
+  const wasPlayingBeforeDragRef = useRef<boolean>(false);
+  const [activeDrag, setActiveDrag] = useState<'in' | 'out' | 'playhead' | null>(null);
+  const activeDragRef = useRef<'in' | 'out' | 'playhead' | null>(null);
+  const latestTrimRef = useRef<{ inP: number; outP: number }>({ inP: trimIn, outP: trimOut });
+  latestTrimRef.current = { inP: trimIn, outP: trimOut };
 
   const activeResLabel =
     REPLAY_RESOLUTION_OPTIONS.find((r) => r.id === (exportState?.resolution ?? exportResolution))
       ?.label ?? '1080p';
   const activeFps = exportState?.fps ?? exportFps;
   const activeFormat = (exportState?.format ?? exportFormat).toUpperCase();
+  const activeRange = exportState?.range ?? effectiveRange;
   const activeRangeLabel =
-    (exportState?.range ?? effectiveRange) === 'last30' ? 'SON 30 SN' : 'TÜM UÇUŞ';
+    activeRange === 'custom'
+      ? `ÖZEL (${(exportState?.clipDurationSec ?? clipDurSec).toFixed(1)} SN)`
+      : activeRange === 'last30'
+        ? 'SON 30 SN'
+        : 'TÜM UÇUŞ';
   const exportSummaryText = `${activeResLabel} · ${activeFps} FPS · ${activeFormat} · ${activeRangeLabel}`;
 
-  const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const ratioFromClientX = (clientX: number): number => {
+    const rect = timelineTrackRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return 0;
+    return clamp01((clientX - rect.left) / rect.width);
+  };
+
+  const handleRangeSelect = (next: ReplayExportRange) => {
+    onChangeExportRange(next);
+    if (next === 'full') {
+      onSetReplayTrim(0, 1);
+    } else if (next === 'last30') {
+      const startP = durationSec > 30 ? clamp01((durationSec - 30) / durationSec) : 0;
+      onSetReplayTrim(startP, 1);
+    }
+  };
+
+  const startDrag = (
+    e: React.PointerEvent<HTMLElement>,
+    mode: 'in' | 'out' | 'playhead'
+  ) => {
+    if (isRecording) return;
     e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    onSeekReplay(ratio);
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture issues on unsupported devices
+    }
+
+    activeDragRef.current = mode;
+    setActiveDrag(mode);
+
+    if (mode === 'in' || mode === 'out') {
+      const wasPlaying = Boolean(replay && !replay.paused);
+      wasPlayingBeforeDragRef.current = wasPlaying;
+      if (wasPlaying) {
+        onSetReplayPaused(true);
+      }
+      applyDragRatio(mode, ratioFromClientX(e.clientX));
+    } else {
+      const ratio = ratioFromClientX(e.clientX);
+      onSeekReplay(Math.min(trimOut, Math.max(trimIn, ratio)));
+    }
+  };
+
+  const applyDragRatio = (mode: 'in' | 'out' | 'playhead', ratio: number) => {
+    if (mode === 'playhead') {
+      onSeekReplay(Math.min(trimOut, Math.max(trimIn, ratio)));
+      return;
+    }
+    const minRatioGap = durationSec > 0 ? Math.min(1, 0.5 / durationSec) : 0;
+    onChangeExportRange('custom');
+    if (mode === 'in') {
+      const maxIn = Math.max(0, latestTrimRef.current.outP - minRatioGap);
+      const nextIn = Math.min(maxIn, Math.max(0, ratio));
+      latestTrimRef.current = { inP: nextIn, outP: latestTrimRef.current.outP };
+      onSetReplayTrim(nextIn, latestTrimRef.current.outP, 'in');
+    } else {
+      const minOut = Math.min(1, latestTrimRef.current.inP + minRatioGap);
+      const nextOut = Math.max(minOut, Math.min(1, ratio));
+      latestTrimRef.current = { inP: latestTrimRef.current.inP, outP: nextOut };
+      onSetReplayTrim(latestTrimRef.current.inP, nextOut, 'out');
+    }
+  };
+
+  const handleDragMove = (e: React.PointerEvent<HTMLElement>) => {
+    const mode = activeDragRef.current;
+    if (!mode) return;
+    e.stopPropagation();
+    applyDragRatio(mode, ratioFromClientX(e.clientX));
+  };
+
+  const endDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const mode = activeDragRef.current;
+    if (!mode) return;
+    e.stopPropagation();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+
+    activeDragRef.current = null;
+    setActiveDrag(null);
+
+    if ((mode === 'in' || mode === 'out') && wasPlayingBeforeDragRef.current) {
+      wasPlayingBeforeDragRef.current = false;
+      if (mode === 'out') {
+        onSeekReplay(latestTrimRef.current.inP);
+      }
+      onSetReplayPaused(false);
+    }
   };
 
   return (
@@ -259,16 +384,14 @@ export function BaseHud({
       {/* CENTER / MODE-SPECIFIC HUD LAYER */}
       {!isGoPro ? children : <div className="flex-1" />}
 
-      {/* ANIMATED TACTICAL REPLAY EXPORT OVERLAY */}
+      {/* ANIMATED TACTICAL REPLAY EXPORT OVERLAY (Zero Backdrop-Blur for Max 4K Performance) */}
       {showExportOverlay && exportState && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`pointer-events-auto absolute inset-0 z-40 flex items-center justify-center p-4 bg-zinc-950/45 ${
-            isTouchDevice ? '' : 'backdrop-blur-[2px]'
-          }`}
+          className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center p-4 bg-black/80"
           style={{ textShadow: 'none' }}
         >
-          <div className="replay-export-card relative w-full max-w-md rounded-md bg-zinc-950/92 border border-white/15 shadow-[0_24px_80px_rgba(0,0,0,0.9)] overflow-hidden backdrop-blur-2xl">
+          <div className="replay-export-card relative w-full max-w-md rounded-md bg-[#09090b]/96 border border-white/15 shadow-[0_24px_80px_rgba(0,0,0,0.92)] overflow-hidden">
             {/* Tactical Corner Brackets */}
             <div
               className={`pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 ${
@@ -321,8 +444,8 @@ export function BaseHud({
             <div className="px-6 py-6 flex flex-col items-center text-center gap-4">
               {exportStatus === 'recording' && (
                 <>
-                  {/* Pure SVG + CSS Infinity (∞) Jet Animation */}
-                  <div className="relative flex items-center justify-center w-[240px] h-[104px]">
+                  {/* Pure SVG + CSS Infinity (∞) Jet Animation (GPU-Friendly, No feGaussianBlur) */}
+                  <div className="replay-infinity-stage relative flex items-center justify-center w-[240px] h-[104px]">
                     <svg
                       width="240"
                       height="104"
@@ -330,15 +453,6 @@ export function BaseHud({
                       className="overflow-visible"
                       aria-hidden="true"
                     >
-                      <defs>
-                        <filter id="replayJetGlow" x="-40%" y="-40%" width="180%" height="180%">
-                          <feGaussianBlur stdDeviation="2.6" result="blur" />
-                          <feMerge>
-                            <feMergeNode in="blur" />
-                            <feMergeNode in="SourceGraphic" />
-                          </feMerge>
-                        </filter>
-                      </defs>
                       {/* Base dotted tactical route */}
                       <path
                         d={INFINITY_PATH}
@@ -347,16 +461,25 @@ export function BaseHud({
                         strokeWidth="1.6"
                         strokeDasharray="4 6"
                       />
-                      {/* Glowing emerald contrail */}
+                      {/* Soft wide outer emerald glow halo (zero blur filter cost) */}
+                      <path
+                        d={INFINITY_PATH}
+                        pathLength={1000}
+                        fill="none"
+                        stroke="rgba(52,211,153,0.26)"
+                        strokeWidth="6.5"
+                        strokeLinecap="round"
+                        className="replay-infinity-trail"
+                      />
+                      {/* Crisp emerald contrail */}
                       <path
                         d={INFINITY_PATH}
                         pathLength={1000}
                         fill="none"
                         stroke="#34d399"
-                        strokeWidth="2.8"
+                        strokeWidth="2.6"
                         strokeLinecap="round"
-                        opacity="0.7"
-                        filter="url(#replayJetGlow)"
+                        opacity="0.85"
                         className="replay-infinity-trail"
                       />
                       {/* Crisp bright leading tip */}
@@ -380,7 +503,6 @@ export function BaseHud({
                           fill="#f8fafc"
                           stroke="#34d399"
                           strokeWidth="0.6"
-                          filter="url(#replayJetGlow)"
                         />
                       </g>
                     </svg>
@@ -402,8 +524,8 @@ export function BaseHud({
                     </div>
                     <div className="relative w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 via-emerald-300 to-white transition-[width] duration-150 ease-out"
-                        style={{ width: `${exportPct}%` }}
+                        className="replay-progress-fill h-full w-full rounded-full bg-gradient-to-r from-emerald-500 via-emerald-300 to-white transition-transform duration-150 ease-out"
+                        style={{ transform: `scaleX(${exportPct / 100})` }}
                       />
                     </div>
                   </div>
@@ -505,7 +627,7 @@ export function BaseHud({
       {isReplay ? (
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`pointer-events-auto mx-auto w-full max-w-[96vw] xl:max-w-6xl rounded-lg bg-[#09090b]/85 border border-white/10 px-3 py-2 shadow-2xl flex flex-nowrap items-center gap-2 text-xs whitespace-nowrap overflow-x-auto ${blurClass}`}
+          className={`pointer-events-auto relative mx-auto w-full max-w-[96vw] xl:max-w-6xl rounded-lg bg-[#09090b]/88 border border-white/10 px-3 py-2 shadow-2xl flex flex-wrap lg:flex-nowrap items-center gap-2 text-xs whitespace-nowrap ${blurClass}`}
           style={{ textShadow: 'none' }}
         >
           <button
@@ -516,23 +638,110 @@ export function BaseHud({
             {replay.paused ? '▶ OYNAT' : '❚❚ DURAKLAT'}
           </button>
 
-          <span className="tabular-nums text-[11px] text-zinc-300 shrink-0">
-            {replay.currentTimeSec.toFixed(1)}s / {Math.max(0.1, replay.durationSec).toFixed(1)}s
-          </span>
+          <div className="flex items-center gap-1.5 tabular-nums text-[11px] shrink-0">
+            <span className="text-white font-semibold">
+              {formatClipSec(replay.currentTimeSec)}
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-400/30 text-[10px] text-emerald-200 tracking-tight">
+              {formatClipSec(trimStartSec)} – {formatClipSec(trimEndSec)} ({clipDurSec.toFixed(1)}s)
+            </span>
+          </div>
 
+          {/* Dual-Handle IN/OUT Trim Timeline */}
           <div
-            onClick={handleTimelineClick}
+            ref={timelineTrackRef}
+            onPointerDown={(e) => startDrag(e, 'playhead')}
+            onPointerMove={handleDragMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
             role="slider"
-            aria-label="Tekrar zaman çizelgesi"
+            aria-label="Tekrar zaman çizelgesi ve kırpma"
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={Math.round((replay.progress ?? 0) * 100)}
-            className="relative flex-1 min-w-[90px] h-2 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer overflow-hidden"
+            aria-valuenow={Math.round(playhead * 100)}
+            className={`relative flex-1 min-w-[140px] h-6 flex items-center select-none touch-none ${
+              isRecording ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+            }`}
           >
+            {/* Base track */}
+            <div className="relative w-full h-3 rounded-sm bg-white/10 overflow-hidden">
+              {/* Dimmed trimmed-out left region */}
+              <div
+                className="absolute inset-y-0 left-0 bg-zinc-950/80"
+                style={{ width: `${trimIn * 100}%` }}
+              />
+              {/* Dimmed trimmed-out right region */}
+              <div
+                className="absolute inset-y-0 right-0 bg-zinc-950/80"
+                style={{ width: `${(1 - trimOut) * 100}%` }}
+              />
+              {/* Highlighted active IN-OUT region */}
+              <div
+                className="absolute inset-y-0 bg-emerald-500/25 border-y border-emerald-400/70"
+                style={{
+                  left: `${trimIn * 100}%`,
+                  width: `${Math.max(0, (trimOut - trimIn) * 100)}%`,
+                }}
+              />
+              {/* Active played fill inside IN..playhead */}
+              <div
+                className="absolute inset-y-0 bg-emerald-400/80"
+                style={{
+                  left: `${trimIn * 100}%`,
+                  width: `${Math.max(0, Math.min(trimOut, Math.max(trimIn, playhead)) - trimIn) * 100}%`,
+                }}
+              />
+            </div>
+
+            {/* Playhead cursor */}
             <div
-              className="absolute inset-y-0 left-0 bg-white rounded-full transition-[width] duration-75"
-              style={{ width: `${Math.min(100, Math.max(0, (replay.progress ?? 0) * 100))}%` }}
+              className="pointer-events-none absolute top-0.5 bottom-0.5 w-0.5 bg-white shadow-[0_0_6px_rgba(255,255,255,0.95)] z-20 -translate-x-1/2"
+              style={{ left: `${Math.min(trimOut, Math.max(trimIn, playhead)) * 100}%` }}
             />
+
+            {/* IN Trim Handle (Emerald) */}
+            <button
+              type="button"
+              aria-label="Başlangıç kırpma tutamacı (IN)"
+              disabled={isRecording}
+              onPointerDown={(e) => startDrag(e, 'in')}
+              onPointerMove={handleDragMove}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
+              className={`absolute top-0 bottom-0 w-3 -translate-x-1/2 rounded-l-sm bg-emerald-400 hover:bg-emerald-300 border border-emerald-950 flex items-center justify-center shadow-[0_0_8px_rgba(52,211,153,0.5)] cursor-ew-resize touch-none disabled:cursor-not-allowed ${
+                trimIn > 0.92 ? 'z-40' : 'z-30'
+              }`}
+              style={{ left: `${trimIn * 100}%` }}
+            >
+              <span className="w-[1.5px] h-2.5 rounded-full bg-emerald-950/80" />
+              {activeDrag === 'in' && (
+                <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-emerald-500 text-zinc-950 font-mono text-[10px] font-bold tabular-nums shadow-lg">
+                  IN {formatClipSec(trimStartSec)}
+                </span>
+              )}
+            </button>
+
+            {/* OUT Trim Handle (Amber) */}
+            <button
+              type="button"
+              aria-label="Bitiş kırpma tutamacı (OUT)"
+              disabled={isRecording}
+              onPointerDown={(e) => startDrag(e, 'out')}
+              onPointerMove={handleDragMove}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
+              className={`absolute top-0 bottom-0 w-3 -translate-x-1/2 rounded-r-sm bg-amber-400 hover:bg-amber-300 border border-amber-950 flex items-center justify-center shadow-[0_0_8px_rgba(251,191,36,0.5)] cursor-ew-resize touch-none disabled:cursor-not-allowed ${
+                trimIn > 0.92 ? 'z-30' : 'z-40'
+              }`}
+              style={{ left: `${trimOut * 100}%` }}
+            >
+              <span className="w-[1.5px] h-2.5 rounded-full bg-amber-950/80" />
+              {activeDrag === 'out' && (
+                <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950 font-mono text-[10px] font-bold tabular-nums shadow-lg">
+                  OUT {formatClipSec(trimEndSec)}
+                </span>
+              )}
+            </button>
           </div>
 
           <button
@@ -548,13 +757,14 @@ export function BaseHud({
               aria-label="Kayıt aralığı"
               value={effectiveRange}
               disabled={isRecording}
-              onChange={(e) => onChangeExportRange(e.target.value as ReplayExportRange)}
+              onChange={(e) => handleRangeSelect(e.target.value as ReplayExportRange)}
               className="px-1.5 py-1 rounded-md bg-[#09090b]/90 border border-white/15 text-[11px] font-semibold tracking-wider text-zinc-100 cursor-pointer disabled:opacity-50"
             >
               <option value="full" className="bg-[#09090b]">TÜM UÇUŞ</option>
               <option value="last30" disabled={!isLongReplay} className="bg-[#09090b]">
                 SON 30 SN
               </option>
+              <option value="custom" className="bg-[#09090b]">ÖZEL</option>
             </select>
             <select
               aria-label="Video formatı"
