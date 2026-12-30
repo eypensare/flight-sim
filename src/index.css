@@ -49,19 +49,19 @@ input[type="range"] {
 
 @keyframes replayTrailInfinity {
   0% {
-    stroke-dashoffset: 0;
+    stroke-dashoffset: 165;
   }
   100% {
-    stroke-dashoffset: -1000;
+    stroke-dashoffset: -835;
   }
 }
 
 @keyframes replayHeadInfinity {
   0% {
-    stroke-dashoffset: 0;
+    stroke-dashoffset: 52;
   }
   100% {
-    stroke-dashoffset: -1000;
+    stroke-dashoffset: -948;
   }
 }
 
