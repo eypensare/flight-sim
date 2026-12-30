@@ -166,50 +166,114 @@ export type PresetMapId =
   | 'hakkari_mountains'
   | 'naval_port';
 
-export type ReplayExportQuality = '720p30' | '1080p60' | '1440p60';
+export type ReplayExportResolution =
+  | '360p'
+  | '480p'
+  | '720p'
+  | '1080p'
+  | '1440p'
+  | '2160p';
+export type ReplayExportFps = 30 | 60 | 120;
+export type ReplayExportQuality = `${ReplayExportResolution}${ReplayExportFps}`;
 export type ReplayExportFormat = 'mp4' | 'webm';
+export type ReplayExportRange = 'full' | 'last30';
+export type ReplayExportStatus = 'idle' | 'recording' | 'completed' | 'error';
+export type ReplayExportStage =
+  | 'preparing'
+  | 'rendering_frames'
+  | 'encoding_audio'
+  | 'finalizing'
+  | 'realtime_recording'
+  | 'done';
+
+export interface ReplayResolutionOption {
+  id: ReplayExportResolution;
+  label: string;
+  shortLabel: string;
+  width: number;
+  height: number;
+}
+
+export const REPLAY_RESOLUTION_OPTIONS: readonly ReplayResolutionOption[] = [
+  { id: '360p', label: '360p', shortLabel: '360p', width: 640, height: 360 },
+  { id: '480p', label: '480p', shortLabel: '480p', width: 854, height: 480 },
+  { id: '720p', label: '720p', shortLabel: '720p', width: 1280, height: 720 },
+  { id: '1080p', label: '1080p', shortLabel: '1080p', width: 1920, height: 1080 },
+  { id: '1440p', label: '1440p', shortLabel: '1440p', width: 2560, height: 1440 },
+  { id: '2160p', label: '2160p 4K', shortLabel: '4K', width: 3840, height: 2160 },
+] as const;
+
+export const REPLAY_FPS_OPTIONS: readonly ReplayExportFps[] = [30, 60, 120] as const;
+
+const REPLAY_BITRATE_TABLE: Record<
+  ReplayExportResolution,
+  Record<ReplayExportFps, number>
+> = {
+  '360p': { 30: 2_000_000, 60: 3_000_000, 120: 4_500_000 },
+  '480p': { 30: 3_200_000, 60: 4_800_000, 120: 7_000_000 },
+  '720p': { 30: 6_000_000, 60: 9_000_000, 120: 14_000_000 },
+  '1080p': { 30: 10_000_000, 60: 16_000_000, 120: 24_000_000 },
+  '1440p': { 30: 18_000_000, 60: 28_000_000, 120: 42_000_000 },
+  '2160p': { 30: 30_000_000, 60: 45_000_000, 120: 65_000_000 },
+};
+
+export function computeReplayExportBitrate(
+  resolution: ReplayExportResolution,
+  fps: ReplayExportFps
+): number {
+  return REPLAY_BITRATE_TABLE[resolution][fps];
+}
 
 export interface ReplayExportPreset {
-  id: ReplayExportQuality;
+  id: string;
+  resolution: ReplayExportResolution;
   label: string;
   width: number;
   height: number;
-  fps: number;
+  fps: ReplayExportFps;
   videoBitsPerSecond: number;
 }
 
+export function buildReplayExportPreset(
+  resolution: ReplayExportResolution,
+  fps: ReplayExportFps
+): ReplayExportPreset {
+  const opt =
+    REPLAY_RESOLUTION_OPTIONS.find((r) => r.id === resolution) ??
+    REPLAY_RESOLUTION_OPTIONS[3];
+  const videoBitsPerSecond = computeReplayExportBitrate(opt.id, fps);
+  const mbps = (videoBitsPerSecond / 1_000_000).toFixed(
+    videoBitsPerSecond % 1_000_000 === 0 ? 0 : 1
+  );
+  return {
+    id: `${opt.id}${fps}`,
+    resolution: opt.id,
+    label: `${opt.label} · ${fps} FPS (${mbps} Mbps)`,
+    width: opt.width & ~1,
+    height: opt.height & ~1,
+    fps,
+    videoBitsPerSecond,
+  };
+}
+
 export const REPLAY_EXPORT_PRESETS: readonly ReplayExportPreset[] = [
-  {
-    id: '720p30',
-    label: '720p · 30 FPS (6 Mbps)',
-    width: 1280,
-    height: 720,
-    fps: 30,
-    videoBitsPerSecond: 6_000_000,
-  },
-  {
-    id: '1080p60',
-    label: '1080p · 60 FPS (16 Mbps)',
-    width: 1920,
-    height: 1080,
-    fps: 60,
-    videoBitsPerSecond: 16_000_000,
-  },
-  {
-    id: '1440p60',
-    label: '1440p · 60 FPS (28 Mbps)',
-    width: 2560,
-    height: 1440,
-    fps: 60,
-    videoBitsPerSecond: 28_000_000,
-  },
+  buildReplayExportPreset('720p', 30),
+  buildReplayExportPreset('1080p', 60),
+  buildReplayExportPreset('1440p', 60),
+  buildReplayExportPreset('2160p', 60),
 ] as const;
 
 export interface ReplayExportState {
+  status: ReplayExportStatus;
   recording: boolean;
-  quality: ReplayExportQuality;
+  resolution: ReplayExportResolution;
+  fps: ReplayExportFps;
   format: ReplayExportFormat;
+  range: ReplayExportRange;
   progress: number; // 0..1
+  stage?: ReplayExportStage;
+  stageLabel?: string;
+  fallbackNotice?: string;
   error?: string;
 }
 
@@ -219,6 +283,8 @@ export interface ReplayState {
   currentTimeSec: number;
   durationSec: number;
   progress: number; // 0..1
+  hasFrames?: boolean;
+  enteredFromCrash?: boolean;
   exportState?: ReplayExportState;
 }
 
