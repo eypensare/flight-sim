@@ -176,7 +176,7 @@ export type ReplayExportResolution =
 export type ReplayExportFps = 30 | 60 | 120;
 export type ReplayExportQuality = `${ReplayExportResolution}${ReplayExportFps}`;
 export type ReplayExportFormat = 'mp4' | 'webm';
-export type ReplayExportRange = 'full' | 'last30';
+export type ReplayExportRange = 'full' | 'last30' | 'custom';
 export type ReplayExportStatus = 'idle' | 'recording' | 'completed' | 'error';
 export type ReplayExportStage =
   | 'preparing'
