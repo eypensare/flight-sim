@@ -475,6 +475,13 @@ export interface SihaTelemetry {
   lastDestroyTimeSec: number;
 }
 
+export interface CombatFeedbackState {
+  fireSeq: number;
+  hitSeq: number;
+  killSeq: number;
+  lockSeq: number;
+}
+
 export interface TelemetryData {
   speedKmh: number;
   altitudeM: number;
@@ -508,6 +515,7 @@ export interface TelemetryData {
   statusBanner?: string;
   hudHidden?: boolean;
   maxGForce?: number;
+  combatFeedback?: CombatFeedbackState;
 }
 
 export interface CityColliderBox {
