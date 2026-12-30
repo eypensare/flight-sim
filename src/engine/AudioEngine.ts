@@ -39,7 +39,8 @@ export type WeaponSoundType =
   | 'explosion_jdam'       // GBU-31 JDAM 2000lb / heavy thermobaric colossal blast
   | 'explosion_missile'    // Hellfire / Maverick warhead sharp metallic shatter + tight sub-bass
   | 'explosion_kamikaze'   // Switchblade 600 / crash metallic shatter + sudden blast
-  | 'airframe_impact';     // Non-lethal physical collision thud/scrape
+  | 'airframe_impact'      // Non-lethal physical collision thud/scrape
+  | 'target_lock';         // Tactical avionics radar/IR target lock-on tone
 
 interface WeaponVoiceConfig {
   baseGain: number;
@@ -61,6 +62,7 @@ const WEAPON_VOICE_CONFIG: Record<WeaponSoundType, WeaponVoiceConfig> = {
   explosion_jdam: { baseGain: 1.15, maxVoices: 4, minIntervalSec: 0.030, priority: 6 },
   explosion_kamikaze: { baseGain: 0.96, maxVoices: 3, minIntervalSec: 0.035, priority: 5 },
   airframe_impact: { baseGain: 0.58, maxVoices: 4, minIntervalSec: 0.035, priority: 2 },
+  target_lock: { baseGain: 0.42, maxVoices: 2, minIntervalSec: 0.060, priority: 2 },
 };
 
 const MAX_TOTAL_WEAPON_VOICES = 32;
@@ -78,6 +80,7 @@ const WEAPON_SOUND_ORDER: readonly WeaponSoundType[] = [
   'explosion_jdam',
   'explosion_kamikaze',
   'airframe_impact',
+  'target_lock',
 ];
 
 const SPEED_OF_SOUND_MS = 343;
@@ -269,6 +272,8 @@ export class AudioEngine {
   private reverbConvolver: ConvolverNode | null = null;
   private reverbReturnGain: GainNode | null = null;
   private spatialWarmedUp = false;
+  private warmedContext: AudioContext | null = null;
+  private warmUpInFlight: Promise<void> | null = null;
   private listenerX = 0;
   private listenerY = 0;
   private listenerZ = 0;
@@ -1689,6 +1694,76 @@ export class AudioEngine {
 
           return offline.startRendering();
         }
+
+        case 'target_lock': {
+          const dur = 0.24;
+          const offline = new OfflineCtx(1, Math.ceil(dur * sr), sr);
+          const out = offline.destination;
+
+          const toneLp = offline.createBiquadFilter();
+          toneLp.type = 'lowpass';
+          toneLp.frequency.setValueAtTime(3600, 0);
+          toneLp.Q.setValueAtTime(0.85, 0);
+          toneLp.connect(out);
+
+          // Pulse 1: crisp tactical acquisition chirp (0.000s -> 0.064s)
+          const p1Osc = offline.createOscillator();
+          p1Osc.type = 'sine';
+          p1Osc.frequency.setValueAtTime(1280, 0);
+          p1Osc.frequency.exponentialRampToValueAtTime(1360, 0.012);
+          const p1Harm = offline.createOscillator();
+          p1Harm.type = 'triangle';
+          p1Harm.frequency.setValueAtTime(2040, 0);
+          const p1HarmG = offline.createGain();
+          p1HarmG.gain.value = 0.28;
+          const p1G = offline.createGain();
+          p1G.gain.setValueAtTime(0.0001, 0);
+          p1G.gain.linearRampToValueAtTime(0.72, 0.0025);
+          p1G.gain.exponentialRampToValueAtTime(0.0001, 0.064);
+          p1Osc.connect(p1G);
+          p1Harm.connect(p1HarmG);
+          p1HarmG.connect(p1G);
+          p1G.connect(toneLp);
+          p1Osc.start(0);
+          p1Harm.start(0);
+          p1Osc.stop(0.066);
+          p1Harm.stop(0.066);
+
+          // Pulse 2: solid avionics lock-on confirmation chime (0.078s -> 0.222s)
+          const p2Osc = offline.createOscillator();
+          p2Osc.type = 'sine';
+          p2Osc.frequency.setValueAtTime(1760, 0.078);
+          const p2Sub = offline.createOscillator();
+          p2Sub.type = 'sine';
+          p2Sub.frequency.setValueAtTime(880, 0.078);
+          const p2SubG = offline.createGain();
+          p2SubG.gain.value = 0.26;
+          const p2Ping = offline.createOscillator();
+          p2Ping.type = 'triangle';
+          p2Ping.frequency.setValueAtTime(2640, 0.078);
+          const p2PingG = offline.createGain();
+          p2PingG.gain.setValueAtTime(0.22, 0.078);
+          p2PingG.gain.exponentialRampToValueAtTime(0.0001, 0.148);
+          const p2G = offline.createGain();
+          p2G.gain.setValueAtTime(0.0001, 0.078);
+          p2G.gain.linearRampToValueAtTime(0.86, 0.081);
+          p2G.gain.setValueAtTime(0.70, 0.150);
+          p2G.gain.exponentialRampToValueAtTime(0.0001, 0.222);
+          p2Osc.connect(p2G);
+          p2Sub.connect(p2SubG);
+          p2SubG.connect(p2G);
+          p2Ping.connect(p2PingG);
+          p2PingG.connect(p2G);
+          p2G.connect(toneLp);
+          p2Osc.start(0.078);
+          p2Sub.start(0.078);
+          p2Ping.start(0.078);
+          p2Osc.stop(0.226);
+          p2Sub.stop(0.226);
+          p2Ping.stop(0.152);
+
+          return offline.startRendering();
+        }
       }
     };
 
@@ -1784,89 +1859,266 @@ export class AudioEngine {
             }
           }
           this.valleyIrBuffer = renderedIr;
-          if (this.ctx && this.reverbConvolver) {
-            this.reverbConvolver.buffer = ensureBufferSampleRate(renderedIr, this.ctx);
-          }
         }
       } catch {
         // Safely continue without reverb IR if offline render fails
       }
     }
+
+    this.syncBuffersToContextSampleRate();
+  }
+
+  private syncBuffersToContextSampleRate(): void {
+    if (this.disposed || !this.ctx) return;
+    const ctx = this.ctx;
+    for (const [key, buf] of this.weaponBuffers.entries()) {
+      if (buf.sampleRate !== ctx.sampleRate) {
+        this.weaponBuffers.set(key, ensureBufferSampleRate(buf, ctx));
+      }
+    }
+    if (this.valleyIrBuffer && this.valleyIrBuffer.sampleRate !== ctx.sampleRate) {
+      this.valleyIrBuffer = ensureBufferSampleRate(this.valleyIrBuffer, ctx);
+    }
+    if (
+      this.reverbConvolver &&
+      this.valleyIrBuffer &&
+      this.reverbConvolver.buffer !== this.valleyIrBuffer
+    ) {
+      this.reverbConvolver.buffer = this.valleyIrBuffer;
+    }
+  }
+
+  private yieldFrame(): Promise<void> {
+    if (typeof window === 'undefined') return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 34);
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          window.clearTimeout(timer);
+          finish();
+        });
+      }
+    });
+  }
+
+  public async ensureResumed(timeoutMs = 400): Promise<boolean> {
+    if (this.disposed) return false;
+    if (!this.initialized) {
+      this.initGraph();
+    }
+    if (!this.ctx) return false;
+    if (this.ctx.state === 'running') return true;
+
+    const ctx = this.ctx;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const timer =
+        typeof window !== 'undefined'
+          ? window.setTimeout(finish, Math.max(50, timeoutMs))
+          : setTimeout(finish, Math.max(50, timeoutMs));
+      ctx
+        .resume()
+        .catch(() => {
+          // Autoplay may remain blocked without a direct user gesture
+        })
+        .finally(() => {
+          clearTimeout(timer);
+          finish();
+        });
+    });
+
+    return (ctx.state as AudioContextState) === 'running';
+  }
+
+  public async warmUpWeaponPipeline(): Promise<void> {
+    if (this.disposed) return;
+    if (!this.initialized) {
+      this.initGraph();
+    }
+    this.syncBuffersToContextSampleRate();
+
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+
+    const allWeaponsCached =
+      this.prebakeReady && this.weaponBuffers.size >= WEAPON_SOUND_ORDER.length;
+    if (this.warmedContext === ctx && this.spatialWarmedUp && allWeaponsCached) {
+      return;
+    }
+    if (this.warmUpInFlight) {
+      return this.warmUpInFlight;
+    }
+
+    this.warmUpInFlight = (async () => {
+      const outNode = this.compressor ?? ctx.destination;
+      const tempNodes: AudioNode[] = [];
+      const tempSources: AudioBufferSourceNode[] = [];
+
+      try {
+        const now = ctx.currentTime;
+        const silentGain = ctx.createGain();
+        silentGain.gain.setValueAtTime(0, now);
+        silentGain.connect(outNode);
+        tempNodes.push(silentGain);
+
+        const primeBuffer = (buf: AudioBuffer | null | undefined) => {
+          if (!buf) return;
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          src.connect(silentGain);
+          src.start(now, 0, Math.min(0.015, buf.duration));
+          tempNodes.push(src);
+          tempSources.push(src);
+        };
+
+        for (const buf of this.weaponBuffers.values()) {
+          primeBuffer(buf);
+        }
+        primeBuffer(this.noiseBuffer);
+        primeBuffer(this.brownNoiseBuffer);
+
+        const spatialBuf =
+          this.weaponBuffers.get('gun_20mm') ??
+          this.noiseBuffer ??
+          (() => {
+            const len = Math.max(1, Math.ceil(ctx.sampleRate * 0.015));
+            const micro = ctx.createBuffer(1, len, ctx.sampleRate);
+            micro.getChannelData(0)[0] = 1e-5;
+            return micro;
+          })();
+
+        const spatialSrc = ctx.createBufferSource();
+        spatialSrc.buffer = spatialBuf;
+        tempNodes.push(spatialSrc);
+        tempSources.push(spatialSrc);
+
+        const airFilter = ctx.createBiquadFilter();
+        airFilter.type = 'lowpass';
+        airFilter.frequency.setValueAtTime(4200, now);
+        airFilter.Q.setValueAtTime(0.72, now);
+        tempNodes.push(airFilter);
+
+        const panner = ctx.createPanner();
+        panner.panningModel = 'HRTF';
+        panner.distanceModel = 'inverse';
+        if (panner.positionX) {
+          panner.positionX.value = this.listenerX;
+          panner.positionY.value = this.listenerY;
+          panner.positionZ.value = this.listenerZ - 10;
+        } else {
+          panner.setPosition(this.listenerX, this.listenerY, this.listenerZ - 10);
+        }
+        tempNodes.push(panner);
+
+        const tempConvolver = ctx.createConvolver();
+        if (this.valleyIrBuffer) {
+          tempConvolver.buffer = this.valleyIrBuffer;
+        } else {
+          const tinyIr = ctx.createBuffer(
+            2,
+            Math.max(2, Math.floor(ctx.sampleRate * 0.005)),
+            ctx.sampleRate
+          );
+          tinyIr.getChannelData(0)[0] = 1e-4;
+          tinyIr.getChannelData(1)[0] = 1e-4;
+          tempConvolver.buffer = tinyIr;
+        }
+        tempNodes.push(tempConvolver);
+
+        spatialSrc.connect(airFilter);
+        airFilter.connect(panner);
+        panner.connect(tempConvolver);
+        tempConvolver.connect(silentGain);
+
+        if (this.reverbConvolver?.buffer) {
+          const zeroRevSend = ctx.createGain();
+          zeroRevSend.gain.setValueAtTime(0, now);
+          tempNodes.push(zeroRevSend);
+          panner.connect(zeroRevSend);
+          zeroRevSend.connect(this.reverbConvolver);
+        }
+
+        spatialSrc.start(now, 0, Math.min(0.015, spatialBuf.duration));
+        this.spatialWarmedUp = true;
+        if (this.prebakeReady && this.weaponBuffers.size >= WEAPON_SOUND_ORDER.length) {
+          this.warmedContext = ctx;
+        }
+
+        await new Promise<void>((resolve) => {
+          if (typeof window !== 'undefined') {
+            window.setTimeout(resolve, 42);
+          } else {
+            setTimeout(resolve, 42);
+          }
+        });
+      } catch {
+        // Never block gameplay if HRTF/Convolver warm-up fails on restricted hardware
+      } finally {
+        for (const s of tempSources) {
+          try {
+            s.stop();
+          } catch {
+            // Ignore already stopped source
+          }
+        }
+        for (const n of tempNodes) {
+          try {
+            n.disconnect();
+          } catch {
+            // Ignore disconnect errors
+          }
+        }
+      }
+    })().finally(() => {
+      this.warmUpInFlight = null;
+    });
+
+    return this.warmUpInFlight;
+  }
+
+  public async prewarmForFlight(
+    onStage?: (stage: string, pct: number) => void
+  ): Promise<void> {
+    if (this.disposed) return;
+
+    // Initiate AudioContext creation + resume synchronously inside user gesture stack
+    const resumePromise = this.ensureResumed(400);
+    onStage?.('Ses motoru hazırlanıyor…', 15);
+    if (onStage) {
+      await this.yieldFrame();
+    }
+    await resumePromise;
+    if (this.disposed) return;
+
+    await this.prebakeWeaponSounds();
+    if (this.disposed) return;
+    this.syncBuffersToContextSampleRate();
+    onStage?.('Ses motoru hazırlanıyor…', 35);
+
+    onStage?.('Ses önbelleği ısıtılıyor…', 45);
+    if (onStage) {
+      await this.yieldFrame();
+    }
+    if (this.disposed) return;
+
+    await this.warmUpWeaponPipeline();
+    if (this.disposed) return;
+    onStage?.('Ses önbelleği ısıtılıyor…', 65);
   }
 
   public warmUp(): void {
-    if (this.disposed || this.spatialWarmedUp) return;
-    if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
-
-    this.spatialWarmedUp = true;
-    const ctx = this.ctx;
-    const outNode = this.compressor ?? ctx.destination;
-
-    try {
-      const len = Math.max(1, Math.ceil(ctx.sampleRate * 0.01));
-      const microBuf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const d = microBuf.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        d[i] = (Math.random() * 2 - 1) * 1e-5;
-      }
-
-      const src = ctx.createBufferSource();
-      src.buffer = microBuf;
-
-      const panner = ctx.createPanner();
-      panner.panningModel = 'HRTF';
-      panner.distanceModel = 'inverse';
-      if (panner.positionX) {
-        panner.positionX.value = this.listenerX;
-        panner.positionY.value = this.listenerY;
-        panner.positionZ.value = this.listenerZ - 10;
-      } else {
-        panner.setPosition(this.listenerX, this.listenerY, this.listenerZ - 10);
-      }
-
-      const tempConvolver = ctx.createConvolver();
-      if (this.valleyIrBuffer) {
-        tempConvolver.buffer = ensureBufferSampleRate(this.valleyIrBuffer, ctx);
-      } else {
-        const tinyIr = ctx.createBuffer(2, Math.max(2, Math.floor(ctx.sampleRate * 0.005)), ctx.sampleRate);
-        tinyIr.getChannelData(0)[0] = 1e-4;
-        tinyIr.getChannelData(1)[0] = 1e-4;
-        tempConvolver.buffer = tinyIr;
-      }
-
-      const muteGain = ctx.createGain();
-      muteGain.gain.value = 0;
-
-      src.connect(panner);
-      panner.connect(tempConvolver);
-      tempConvolver.connect(muteGain);
-      muteGain.connect(outNode);
-
-      // Also prime the live shared reverbConvolver silently (-140 dBFS)
-      let mainRevSend: GainNode | null = null;
-      if (this.reverbConvolver?.buffer) {
-        mainRevSend = ctx.createGain();
-        mainRevSend.gain.value = 1e-7;
-        panner.connect(mainRevSend);
-        mainRevSend.connect(this.reverbConvolver);
-      }
-
-      src.onended = () => {
-        try {
-          src.disconnect();
-          panner.disconnect();
-          tempConvolver.disconnect();
-          muteGain.disconnect();
-          mainRevSend?.disconnect();
-        } catch {
-          // Ignore disconnect errors
-        }
-      };
-
-      src.start(ctx.currentTime);
-    } catch {
-      // Never block gameplay if HRTF/Convolver warm-up fails on restricted hardware
-    }
+    void this.warmUpWeaponPipeline();
   }
 
   public unlock(): void {
@@ -2332,6 +2584,7 @@ export class AudioEngine {
     this.windShearGain = windShearGain;
 
     this.initialized = true;
+    this.syncBuffersToContextSampleRate();
   }
 
   public update(params: AudioUpdateParams): void {
@@ -2613,6 +2866,8 @@ export class AudioEngine {
     source.buffer = buffer;
     if (type === 'gun_20mm' || type === 'gun_30mm') {
       source.playbackRate.value = 0.986 + Math.random() * 0.028;
+    } else if (type === 'target_lock') {
+      source.playbackRate.value = 1.0;
     } else {
       source.playbackRate.value = 0.94 + Math.random() * 0.12;
     }
@@ -2772,6 +3027,10 @@ export class AudioEngine {
 
   public playImpact(intensity: number): void {
     this.playWeaponSound('airframe_impact', clamp(intensity, 0.08, 1));
+  }
+
+  public playTargetLock(): void {
+    this.playWeaponSound('target_lock', 0.7);
   }
 
   /**
@@ -3153,6 +3412,8 @@ export class AudioEngine {
     this.reverbConvolver = null;
     this.reverbReturnGain = null;
     this.spatialWarmedUp = false;
+    this.warmedContext = null;
+    this.warmUpInFlight = null;
     this.prebakePromise = null;
     this.prebakeReady = false;
 
