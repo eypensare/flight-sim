@@ -454,6 +454,17 @@ export function App(): React.ReactElement {
     engineRef.current?.toggleReplayPause();
   }, []);
 
+  const handleSetReplayPaused = useCallback((paused: boolean) => {
+    engineRef.current?.setReplayPaused(paused);
+  }, []);
+
+  const handleSetReplayTrim = useCallback(
+    (inProgress01: number, outProgress01: number, editedHandle?: 'in' | 'out') => {
+      engineRef.current?.setReplayTrim(inProgress01, outProgress01, editedHandle);
+    },
+    []
+  );
+
   const handleExitReplay = useCallback(() => {
     engineRef.current?.exitReplay();
   }, []);
@@ -581,6 +592,8 @@ export function App(): React.ReactElement {
           inputManager={inputManager}
           onRequestPointerLock={handleRequestPointerLock}
           onToggleReplayPause={handleToggleReplayPause}
+          onSetReplayPaused={handleSetReplayPaused}
+          onSetReplayTrim={handleSetReplayTrim}
           onExitReplay={handleExitReplay}
           onSeekReplay={handleSeekReplay}
           onCycleCamera={handleCycleCamera}
