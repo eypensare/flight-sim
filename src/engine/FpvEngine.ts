@@ -297,6 +297,7 @@ export class FpvEngine {
   private replayExportFormat: ReplayExportFormat = 'mp4';
   private replayExportRange: ReplayExportRange = 'full';
   private replayExportClipDurationSec = 0;
+  private replayExportEtaSec: number | null = null;
   private replayExportStage: ReplayExportStage | undefined = undefined;
   private replayExportStageLabel: string | undefined = undefined;
   private replayExportFallbackNotice: string | undefined = undefined;
@@ -825,6 +826,7 @@ export class FpvEngine {
     this.lastReplayGunshotTime = -1;
     this.replayExportStatus = 'idle';
     this.replayExportClipDurationSec = 0;
+    this.replayExportEtaSec = null;
     this.replayExportStage = undefined;
     this.replayExportStageLabel = undefined;
     this.replayExportFallbackNotice = undefined;
@@ -1361,6 +1363,7 @@ export class FpvEngine {
         : this.replayExportStatus === 'completed'
           ? 1
           : 0,
+      etaSec: this.replayExportEtaSec,
       stage: this.replayExportStage,
       stageLabel: this.replayExportStageLabel,
       fallbackNotice: this.replayExportFallbackNotice,
@@ -1372,6 +1375,7 @@ export class FpvEngine {
     this.replayExportDismissTimer = 0;
     this.replayExportStatus = 'idle';
     this.replayExportClipDurationSec = 0;
+    this.replayExportEtaSec = null;
     this.replayExportStage = undefined;
     this.replayExportStageLabel = undefined;
     this.replayExportFallbackNotice = undefined;
@@ -1417,6 +1421,7 @@ export class FpvEngine {
     this.replayLastPlaybackTime = 0;
     this.replayExportStatus = 'idle';
     this.replayExportClipDurationSec = 0;
+    this.replayExportEtaSec = null;
     this.replayExportStage = undefined;
     this.replayExportStageLabel = undefined;
     this.replayExportFallbackNotice = undefined;
@@ -1496,6 +1501,7 @@ export class FpvEngine {
     this.replayExportDismissTimer = 0;
     this.replayExportStatus = 'idle';
     this.replayExportClipDurationSec = 0;
+    this.replayExportEtaSec = null;
     this.replayExportStage = undefined;
     this.replayExportStageLabel = undefined;
     this.replayExportFallbackNotice = undefined;
@@ -1613,6 +1619,7 @@ export class FpvEngine {
     this.replayExportFormat = requestedFormat;
     this.replayExportRange = effectiveRange;
     this.replayExportClipDurationSec = Math.round(clipDuration * 10) / 10;
+    this.replayExportEtaSec = null;
     this.replayExportStatus = 'recording';
     this.replayExportStage = 'preparing';
     this.replayExportStageLabel = 'Donanım desteği kontrol ediliyor';
@@ -1898,13 +1905,23 @@ export class FpvEngine {
         onStageChange: (stage, label) => {
           this.replayExportStage = stage;
           this.replayExportStageLabel = label;
+          if (stage === 'preparing') {
+            this.replayExportEtaSec = null;
+          } else if (stage === 'encoding_audio' || stage === 'finalizing') {
+            this.replayExportEtaSec = 0.4;
+          } else if (stage === 'done') {
+            this.replayExportEtaSec = 0;
+          }
           if (!this.disposed) {
             this.emitTelemetryNow();
           }
         },
-        onProgress: (p) => {
+        onProgress: (p, etaSec) => {
           this.replayExportProgress = p;
           this.replayExportElapsed = p * clipDuration;
+          if (etaSec !== undefined) {
+            this.replayExportEtaSec = etaSec;
+          }
           if (!this.disposed) {
             this.emitTelemetryNow();
           }
@@ -2162,6 +2179,7 @@ export class FpvEngine {
         if (!wasCancelled && !hadError && chunks.length > 0 && !this.disposed) {
           this.replayExportStage = 'finalizing';
           this.replayExportStageLabel = 'Dosya hazırlanıyor';
+          this.replayExportEtaSec = 0.4;
           this.replayExportProgress = 0.98;
           this.emitTelemetryNow();
 
@@ -2794,6 +2812,12 @@ export class FpvEngine {
           this.replayExportDuration > 0
             ? clamp(this.replayExportElapsed / this.replayExportDuration, 0, 1)
             : 0;
+        if (this.replayExportElapsed < 0.7) {
+          this.replayExportEtaSec = null;
+        } else {
+          const rem = Math.max(0, this.replayExportDuration - this.replayExportElapsed);
+          this.replayExportEtaSec = rem < 1 ? 0.5 : Math.round(rem);
+        }
         if (
           this.replayExportElapsed >= this.replayExportDuration ||
           nextReplayTime >= this.replay.getTrimEndSec() - 0.001
