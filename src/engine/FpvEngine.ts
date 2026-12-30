@@ -296,6 +296,7 @@ export class FpvEngine {
   private replayExportFps: ReplayExportFps = 60;
   private replayExportFormat: ReplayExportFormat = 'mp4';
   private replayExportRange: ReplayExportRange = 'full';
+  private replayExportClipDurationSec = 0;
   private replayExportStage: ReplayExportStage | undefined = undefined;
   private replayExportStageLabel: string | undefined = undefined;
   private replayExportFallbackNotice: string | undefined = undefined;
@@ -823,6 +824,7 @@ export class FpvEngine {
     this.replayLastPlaybackTime = 0;
     this.lastReplayGunshotTime = -1;
     this.replayExportStatus = 'idle';
+    this.replayExportClipDurationSec = 0;
     this.replayExportStage = undefined;
     this.replayExportStageLabel = undefined;
     this.replayExportFallbackNotice = undefined;
@@ -1353,6 +1355,7 @@ export class FpvEngine {
       fps: this.replayExportFps,
       format: this.replayExportFormat,
       range: this.replayExportRange,
+      clipDurationSec: this.replayExportClipDurationSec,
       progress: this.replayExportActive
         ? clamp(this.replayExportProgress, 0, 1)
         : this.replayExportStatus === 'completed'
@@ -1368,6 +1371,7 @@ export class FpvEngine {
   private dismissReplayExportOverlay(): void {
     this.replayExportDismissTimer = 0;
     this.replayExportStatus = 'idle';
+    this.replayExportClipDurationSec = 0;
     this.replayExportStage = undefined;
     this.replayExportStageLabel = undefined;
     this.replayExportFallbackNotice = undefined;
@@ -1412,6 +1416,7 @@ export class FpvEngine {
     this.replayCameraOverridden = false;
     this.replayLastPlaybackTime = 0;
     this.replayExportStatus = 'idle';
+    this.replayExportClipDurationSec = 0;
     this.replayExportStage = undefined;
     this.replayExportStageLabel = undefined;
     this.replayExportFallbackNotice = undefined;
@@ -1445,6 +1450,42 @@ export class FpvEngine {
     this.emitTelemetryNow();
   }
 
+  public setReplayPaused(paused: boolean): void {
+    if (!this.replay.isActive() || this.replayExportActive) return;
+    this.replay.setPaused(paused);
+    this.emitTelemetryNow();
+  }
+
+  public setReplayTrim(
+    inProgress01: number,
+    outProgress01: number,
+    editedHandle?: 'in' | 'out'
+  ): void {
+    if (!this.replay.isActive() || this.replayExportActive) return;
+    const { startSec, endSec } = this.replay.setTrimRange(
+      inProgress01,
+      outProgress01,
+      editedHandle
+    );
+    const dur = this.replay.getDurationSec();
+    const targetSec = editedHandle === 'out' ? endSec : startSec;
+    this.replay.seek(dur > 0 ? targetSec / dur : 0);
+    this.replayLastPlaybackTime = this.replay.getPlaybackTimeSec();
+    this.kamikaze.clearReplayBombs();
+    this.kamikaze.resetExplosionPool();
+    this.ballistics.clearReplayProjectiles();
+    this.droneModel?.clearTrails();
+    this.currentReplayFrame = this.replay.sampleAtCurrentTime();
+    if (this.currentReplayFrame) {
+      this.syncDroneAndCameraFromFrame(
+        this.currentReplayFrame,
+        0.016,
+        this.replayLastPlaybackTime
+      );
+    }
+    this.emitTelemetryNow();
+  }
+
   public exitReplay(): void {
     if (!this.replay.isActive()) return;
     if (this.replayExportActive) {
@@ -1454,6 +1495,7 @@ export class FpvEngine {
     this.replayEnteredFromCrash = false;
     this.replayExportDismissTimer = 0;
     this.replayExportStatus = 'idle';
+    this.replayExportClipDurationSec = 0;
     this.replayExportStage = undefined;
     this.replayExportStageLabel = undefined;
     this.replayExportFallbackNotice = undefined;
@@ -1525,7 +1567,6 @@ export class FpvEngine {
   public seekReplay(progress01: number): void {
     if (!this.replay.isActive() || this.replayExportActive) return;
     this.replay.seek(progress01);
-    this.replayCameraOverridden = false;
     this.replayLastPlaybackTime = this.replay.getPlaybackTimeSec();
     this.kamikaze.clearReplayBombs();
     this.kamikaze.resetExplosionPool();
@@ -1552,9 +1593,17 @@ export class FpvEngine {
 
     const state = this.replay.getState();
     const totalDuration = Math.max(0.25, state.durationSec);
-    const effectiveRange: ReplayExportRange = totalDuration <= 30 ? 'full' : range;
-    const startOffsetSec = effectiveRange === 'last30' ? Math.max(0, totalDuration - 30) : 0;
-    const clipDuration = Math.max(0.25, totalDuration - startOffsetSec);
+    if (range === 'full') {
+      this.replay.setTrimRange(0, 1);
+    } else if (range === 'last30' && totalDuration > 30) {
+      this.replay.setTrimRange((totalDuration - 30) / totalDuration, 1);
+    }
+
+    const startOffsetSec = this.replay.getTrimStartSec();
+    const endSec = this.replay.getTrimEndSec();
+    const clipDuration = Math.max(0.25, endSec - startOffsetSec);
+    const effectiveRange: ReplayExportRange =
+      range === 'custom' ? 'custom' : totalDuration <= 30 ? 'full' : range;
 
     this.replayExportError = undefined;
     this.replayExportFallbackNotice = undefined;
@@ -1563,6 +1612,7 @@ export class FpvEngine {
     this.replayExportFps = fps;
     this.replayExportFormat = requestedFormat;
     this.replayExportRange = effectiveRange;
+    this.replayExportClipDurationSec = Math.round(clipDuration * 10) / 10;
     this.replayExportStatus = 'recording';
     this.replayExportStage = 'preparing';
     this.replayExportStageLabel = 'Donanım desteği kontrol ediliyor';
@@ -1600,6 +1650,12 @@ export class FpvEngine {
     return { ...preset, width: w, height: h };
   }
 
+  private clipNeedsHudOverlay(startSec: number, endSec: number): boolean {
+    if (this.hudHidden) return false;
+    if (this.replayCameraOverridden) return this.cameraMode !== 'gopro';
+    return !this.replay.isAllGoProInWindow(startSec, endSec);
+  }
+
   private setupExportCompositeCanvas(width: number, height: number): HTMLCanvasElement {
     const w = width & ~1;
     const h = height & ~1;
@@ -1607,7 +1663,7 @@ export class FpvEngine {
     canvas.width = w;
     canvas.height = h;
     this.replayExportCanvas = canvas;
-    this.replayExportCtx = canvas.getContext('2d');
+    this.replayExportCtx = canvas.getContext('2d', { alpha: false }) ?? canvas.getContext('2d');
     return canvas;
   }
 
@@ -1702,7 +1758,18 @@ export class FpvEngine {
     this.camera.updateProjectionMatrix();
     this.composer?.setPixelRatio(1);
     this.composer?.setSize(exportW, exportH);
-    const compositeCanvas = this.setupExportCompositeCanvas(exportW, exportH);
+    const needsComposite = this.clipNeedsHudOverlay(
+      startOffsetSec,
+      startOffsetSec + clipDuration
+    );
+    let exportCanvas: HTMLCanvasElement;
+    if (needsComposite) {
+      exportCanvas = this.setupExportCompositeCanvas(exportW, exportH);
+    } else {
+      this.replayExportCanvas = null;
+      this.replayExportCtx = null;
+      exportCanvas = this.renderer.domElement;
+    }
 
     this.audio.silenceAll();
 
@@ -1752,7 +1819,7 @@ export class FpvEngine {
 
     try {
       const blob = await exportReplayMp4Offline({
-        canvas: compositeCanvas,
+        canvas: exportCanvas,
         preset,
         videoConfig,
         durationSec: clipDuration,
@@ -1821,9 +1888,12 @@ export class FpvEngine {
           this.ballistics.updateFlaresVisualOnly(fixedDt);
           this.currentMap?.update(fixedDt, this.getActiveRenderPose().position);
           this.render();
-          if (frame) {
+          const frameNeedsHud = !this.hudHidden && this.cameraMode !== 'gopro';
+          if (frameNeedsHud && frame && this.replayExportCanvas) {
             this.compositeExportFrame(frame, absClipTime);
+            return this.replayExportCanvas;
           }
+          return this.renderer.domElement;
         },
         onStageChange: (stage, label) => {
           this.replayExportStage = stage;
@@ -2004,7 +2074,18 @@ export class FpvEngine {
       Math.max(1, Math.floor(exportW * 0.5)),
       Math.max(1, Math.floor(exportH * 0.5))
     );
-    const compositeCanvas = this.setupExportCompositeCanvas(exportW, exportH);
+    const needsComposite = this.clipNeedsHudOverlay(
+      startOffsetSec,
+      startOffsetSec + clipDuration
+    );
+    let captureCanvas: HTMLCanvasElement;
+    if (needsComposite) {
+      captureCanvas = this.setupExportCompositeCanvas(exportW, exportH);
+    } else {
+      this.replayExportCanvas = null;
+      this.replayExportCtx = null;
+      captureCanvas = this.renderer.domElement;
+    }
 
     this.currentReplayFrame = this.replay.sampleAtCurrentTime();
     if (this.currentReplayFrame) {
@@ -2015,12 +2096,17 @@ export class FpvEngine {
       );
     }
     this.render();
-    if (this.currentReplayFrame) {
+    if (
+      needsComposite &&
+      this.currentReplayFrame &&
+      !this.hudHidden &&
+      this.cameraMode !== 'gopro'
+    ) {
       this.compositeExportFrame(this.currentReplayFrame, this.replay.getPlaybackTimeSec());
     }
 
     try {
-      const videoStream = compositeCanvas.captureStream(0);
+      const videoStream = captureCanvas.captureStream(0);
       const videoTracks = videoStream.getVideoTracks();
       const videoTrack = (videoTracks[0] ?? null) as
         | (MediaStreamTrack & { requestFrame?: () => void })
@@ -2642,7 +2728,8 @@ export class FpvEngine {
     // --- Instant Replay Playback Branch ---
     if (this.replay.isActive()) {
       const prevReplayTime = this.replay.getPlaybackTimeSec();
-      const frame = this.replay.advance(dt);
+      const preventWrap = this.replayExportActive && !this.replayOfflineExporting;
+      const frame = this.replay.advance(dt, preventWrap);
       const nextReplayTime = this.replay.getPlaybackTimeSec();
       this.currentReplayFrame = frame;
 
@@ -2707,7 +2794,10 @@ export class FpvEngine {
           this.replayExportDuration > 0
             ? clamp(this.replayExportElapsed / this.replayExportDuration, 0, 1)
             : 0;
-        if (this.replayExportElapsed >= this.replayExportDuration) {
+        if (
+          this.replayExportElapsed >= this.replayExportDuration ||
+          nextReplayTime >= this.replay.getTrimEndSec() - 0.001
+        ) {
           this.finishReplayExport(false);
         }
       }
@@ -3656,7 +3746,7 @@ export class FpvEngine {
     }
 
     if (this.replayExportActive && !this.replayOfflineExporting) {
-      if (this.currentReplayFrame) {
+      if (this.currentReplayFrame && this.replayExportCanvas && !this.hudHidden && this.cameraMode !== 'gopro') {
         this.compositeExportFrame(this.currentReplayFrame, this.replayLastPlaybackTime);
       }
       if (this.replayExportVideoTrack?.requestFrame) {
