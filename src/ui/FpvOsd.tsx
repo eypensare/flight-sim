@@ -4,7 +4,9 @@ import {
   type CameraMode,
   type GamePhase,
   type ReplayExportFormat,
-  type ReplayExportQuality,
+  type ReplayExportFps,
+  type ReplayExportRange,
+  type ReplayExportResolution,
   type TelemetryData,
 } from '../engine/types';
 import type { InputManager } from '../engine/InputManager';
@@ -26,8 +28,10 @@ interface FpvOsdProps {
   onSeekReplay: (progress01: number) => void;
   onCycleCamera: () => void;
   onStartReplayExport: (
-    quality: ReplayExportQuality,
-    format: ReplayExportFormat
+    resolution: ReplayExportResolution,
+    fps: ReplayExportFps,
+    format: ReplayExportFormat,
+    range: ReplayExportRange
   ) => void;
   onCancelReplayExport: () => void;
 }
@@ -44,8 +48,10 @@ export function FpvOsd({
   onStartReplayExport,
   onCancelReplayExport,
 }: FpvOsdProps): React.ReactElement {
-  const [exportQuality, setExportQuality] = useState<ReplayExportQuality>('1080p60');
+  const [exportResolution, setExportResolution] = useState<ReplayExportResolution>('1080p');
+  const [exportFps, setExportFps] = useState<ReplayExportFps>(60);
   const [exportFormat, setExportFormat] = useState<ReplayExportFormat>('mp4');
+  const [exportRange, setExportRange] = useState<ReplayExportRange>('full');
   const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
 
   const cameraMode: CameraMode = telemetry.cameraMode ?? 'fpv';
@@ -96,7 +102,7 @@ export function FpvOsd({
   };
 
   // Cinematic / Photo Mode: hide 100% of 2D HUD elements during live flight
-  if (hudHidden && phase === 'playing') {
+  if (hudHidden && phase === 'playing' && !isReplay) {
     return (
       <div
         onClick={handleOsdClick}
@@ -344,10 +350,14 @@ export function FpvOsd({
         accentTagClass={accentTagClass}
         topCenterExtra={topCenterExtra}
         bottomLeft={weaponBar}
-        exportQuality={exportQuality}
+        exportResolution={exportResolution}
+        exportFps={exportFps}
         exportFormat={exportFormat}
-        onChangeExportQuality={setExportQuality}
+        exportRange={exportRange}
+        onChangeExportResolution={setExportResolution}
+        onChangeExportFps={setExportFps}
         onChangeExportFormat={setExportFormat}
+        onChangeExportRange={setExportRange}
         onToggleReplayPause={onToggleReplayPause}
         onExitReplay={onExitReplay}
         onSeekReplay={onSeekReplay}
