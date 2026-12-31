@@ -1,9 +1,25 @@
 import * as THREE from 'three';
 import {
+  MeshPhysicalNodeMaterial,
+  MeshStandardNodeMaterial,
   PMREMGenerator,
   WebGPURenderer,
   type CubeRenderTarget,
 } from 'three/webgpu';
+import {
+  Fn,
+  cameraPosition,
+  clamp as tslClamp,
+  dot,
+  float,
+  materialEmissive,
+  max as tslMax,
+  normalWorld,
+  normalize,
+  positionWorld,
+  pow,
+  uniform,
+} from 'three/tsl';
 
 import { loadMap as loadMapAsset } from './MapLoader';
 import {
@@ -108,11 +124,37 @@ const LIGHTING_BANNERS: Record<LightingPreset, string> = {
 };
 
 const ENV_INTENSITY_BY_PRESET: Record<LightingPreset, number> = {
-  daylight: 0.78,
-  overcast: 0.86,
-  sunset: 0.72,
-  night: 0.38,
+  daylight: 0.82,
+  overcast: 0.94,
+  sunset: 0.78,
+  night: 0.5,
 };
+
+const AIRCRAFT_RIM_BY_PRESET: Record<LightingPreset, { color: number; strength: number }> = {
+  daylight: { color: 0xd8ecff, strength: 0.1 },
+  sunset: { color: 0xffb26b, strength: 0.22 },
+  overcast: { color: 0xdde9f6, strength: 0.3 },
+  night: { color: 0x72adff, strength: 0.36 },
+};
+
+const JET_EXHAUST_NOZZLES: Partial<
+  Record<AircraftId, ReadonlyArray<{ x: number; y: number; z: number; radius: number }>>
+> = {
+  f16c: [{ x: 0, y: -0.995, z: 6.95, radius: 0.39 }],
+  f22a: [
+    { x: -0.69, y: -0.99, z: 6.95, radius: 0.36 },
+    { x: 0.69, y: -0.99, z: 6.95, radius: 0.36 },
+  ],
+  a10c: [
+    { x: -1.45, y: 0.93, z: 5.65, radius: 0.44 },
+    { x: 1.45, y: 0.93, z: 5.65, radius: 0.44 },
+  ],
+};
+
+function smoothstepJS(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
 
 const AGX_PRESET_EXPOSURE_SCALE: Record<LightingPreset, number> = {
   daylight: 0.92,
@@ -220,6 +262,11 @@ export class FpvEngine {
   // 3D Drone Airframe Model
   private droneModel: DroneModelHandle | null = null;
   private calibratedAircraftMats = new WeakSet<THREE.Material>();
+  private upgradedAircraftMatMap = new WeakMap<THREE.Material, THREE.Material>();
+  private aircraftNodeMats = new Set<THREE.Material>();
+  private uAircraftRimColor = uniform(new THREE.Color(0xd8ecff));
+  private uAircraftRimStrength = uniform(0.1);
+  private uAircraftSunDir = uniform(new THREE.Vector3(0.45, 0.82, 0.35));
   private cockpitOrigMeshVisible = new WeakMap<THREE.Object3D, boolean>();
   private cockpitOrigMatState = new WeakMap<
     THREE.Material,
@@ -299,6 +346,11 @@ export class FpvEngine {
   private shaderTime = 0;
   private gLocStrain = 0;
   private heatHazeLevel = 0;
+  private heatNozzle0: [number, number] = [0.5, 0.5];
+  private heatNozzle1: [number, number] = [0.5, 0.5];
+  private heatNozzleCount = 0;
+  private heatAxis: [number, number] = [0, 1];
+  private heatRadius: [number, number] = [0.02, 0.055];
   private casStrength = 0;
   private motionBlurLevel = 0;
   private motionBlurEnabled = true;
@@ -371,6 +423,11 @@ export class FpvEngine {
   private listenerUp = new THREE.Vector3();
   private tmpFlarePos = new THREE.Vector3();
   private tmpFlareVel = new THREE.Vector3();
+  private tmpNzStart = new THREE.Vector3();
+  private tmpNzCenter = new THREE.Vector3();
+  private tmpNzEnd = new THREE.Vector3();
+  private tmpAftDir = new THREE.Vector3();
+  private tmpToCam = new THREE.Vector3();
 
   private latestInput: ControlInput = {
     throttle: 0.24,
@@ -583,17 +640,26 @@ export class FpvEngine {
   }
 
   /**
-   * Runtime PBR material calibration on loaded aircraft scenes (without modifying protected
-   * DroneModelLoader.ts): breaks exaggerated glossy/plastic airframe sheen while preserving
-   * sharp reflective canopy glass and brushed aerospace exhaust metals.
+   * Runtime PBR + TSL Fresnel rim calibration on loaded aircraft scenes (without modifying
+   * protected DroneModelLoader.ts): breaks exaggerated plastic sheen, preserves reflective
+   * canopy glass and brushed metals, and adds a subtle atmospheric rim highlight so the
+   * silhouette reads crisply against overcast skies and night environments.
    */
   private calibrateAircraftMaterials(root: THREE.Object3D): void {
+    const rimColor = this.uAircraftRimColor;
+    const rimStrength = this.uAircraftRimStrength;
+    const rimSunDir = this.uAircraftSunDir;
+
     root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const meshName = obj.name || '';
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const isArray = Array.isArray(obj.material);
+      const mats = isArray ? obj.material : [obj.material];
+      let replacedAny = false;
+      const nextMats: THREE.Material[] = mats.slice();
 
-      for (const mat of mats) {
+      for (let i = 0; i < mats.length; i++) {
+        const mat = mats[i];
         if (!mat || this.calibratedAircraftMats.has(mat)) continue;
         if (
           !(mat instanceof THREE.MeshStandardMaterial) &&
@@ -601,7 +667,13 @@ export class FpvEngine {
         ) {
           continue;
         }
-        this.calibratedAircraftMats.add(mat);
+
+        const cachedUpgrade = this.upgradedAircraftMatMap.get(mat);
+        if (cachedUpgrade) {
+          nextMats[i] = cachedUpgrade;
+          replacedAny = true;
+          continue;
+        }
 
         const matName = mat.name || '';
         const isA10MisnamedFuselage =
@@ -613,6 +685,7 @@ export class FpvEngine {
             (mat.transparent || mat.opacity < 0.98 || AIRCRAFT_CANOPY_RE.test(matName)));
 
         if (isGlass) {
+          this.calibratedAircraftMats.add(mat);
           mat.roughness = Math.min(mat.roughness, 0.08);
           mat.metalness = Math.max(mat.metalness, 0.12);
           mat.envMapIntensity = 1.65;
@@ -620,30 +693,64 @@ export class FpvEngine {
           continue;
         }
 
+        const isNodeMat = Boolean((mat as { isNodeMaterial?: boolean }).isNodeMaterial);
+        let nodeMat: MeshStandardNodeMaterial | MeshPhysicalNodeMaterial;
+        if (isNodeMat) {
+          nodeMat = mat as MeshStandardNodeMaterial | MeshPhysicalNodeMaterial;
+        } else if (mat instanceof THREE.MeshPhysicalMaterial) {
+          nodeMat = new MeshPhysicalNodeMaterial().copy(mat);
+        } else {
+          nodeMat = new MeshStandardNodeMaterial().copy(mat);
+        }
+
         const isAerospaceMetal =
           AIRCRAFT_METAL_RE.test(matName) || AIRCRAFT_METAL_RE.test(meshName);
         if (isAerospaceMetal) {
-          mat.roughness = clamp(mat.roughness, 0.28, 0.48);
-          mat.metalness = Math.max(mat.metalness, 0.72);
-          mat.envMapIntensity = 1.15;
-          mat.needsUpdate = true;
-          continue;
+          nodeMat.roughness = clamp(nodeMat.roughness, 0.28, 0.48);
+          nodeMat.metalness = Math.max(nodeMat.metalness, 0.72);
+          nodeMat.envMapIntensity = 1.22;
+        } else {
+          // Military matte / satin-coated fuselage, wings, and composite airframe
+          if (nodeMat.roughnessMap) {
+            nodeMat.roughness = Math.max(nodeMat.roughness, 0.78);
+          } else {
+            nodeMat.roughness = Math.max(nodeMat.roughness, 0.62);
+          }
+          if (nodeMat.metalness < 0.65) {
+            nodeMat.metalness = Math.min(nodeMat.metalness, 0.26);
+          }
+          if (nodeMat instanceof MeshPhysicalNodeMaterial && nodeMat.clearcoat > 0.12) {
+            nodeMat.clearcoat = 0.12;
+          }
+          nodeMat.envMapIntensity = 0.86;
         }
 
-        // Military matte / satin-coated fuselage, wings, and composite airframe
-        if (mat.roughnessMap) {
-          mat.roughness = Math.max(mat.roughness, 0.78);
-        } else {
-          mat.roughness = Math.max(mat.roughness, 0.62);
+        nodeMat.emissiveNode = Fn(() => {
+          const viewDirW = normalize(cameraPosition.sub(positionWorld));
+          const nW = normalize(normalWorld);
+          const ndotv = tslClamp(dot(nW, viewDirW), float(0.0), float(1.0));
+          const rim = pow(float(1.0).sub(ndotv), float(3.3));
+          const upBias = tslClamp(nW.y.mul(0.45).add(0.62), float(0.25), float(1.0));
+          const sunBias = float(0.65).add(
+            tslMax(dot(nW, normalize(rimSunDir)), float(0.0)).mul(0.35)
+          );
+          const rimGlow = rimColor.mul(rim).mul(upBias).mul(sunBias).mul(rimStrength);
+          return materialEmissive.add(rimGlow);
+        })();
+        nodeMat.needsUpdate = true;
+
+        this.calibratedAircraftMats.add(nodeMat);
+        this.aircraftNodeMats.add(nodeMat);
+        if (!isNodeMat) {
+          this.upgradedAircraftMatMap.set(mat, nodeMat);
+          this.calibratedAircraftMats.add(mat);
+          nextMats[i] = nodeMat;
+          replacedAny = true;
         }
-        if (mat.metalness < 0.65) {
-          mat.metalness = Math.min(mat.metalness, 0.26);
-        }
-        if (mat instanceof THREE.MeshPhysicalMaterial && mat.clearcoat > 0.12) {
-          mat.clearcoat = 0.12;
-        }
-        mat.envMapIntensity = 0.72;
-        mat.needsUpdate = true;
+      }
+
+      if (replacedAny) {
+        obj.material = isArray ? nextMats : nextMats[0];
       }
     });
   }
@@ -2977,6 +3084,11 @@ export class FpvEngine {
       time: this.shaderTime,
       gLoad: this.gLocStrain,
       heatHaze: this.heatHazeLevel,
+      heatNozzle0: this.heatNozzle0,
+      heatNozzle1: this.heatNozzle1,
+      heatNozzleCount: this.heatNozzleCount,
+      heatAxis: this.heatAxis,
+      heatRadius: this.heatRadius,
       highQuality: this.settings.quality === 'high' ? 1.0 : 0.0,
       casStrength: this.casStrength,
       motionBlur: this.motionBlurLevel,
@@ -3009,17 +3121,108 @@ export class FpvEngine {
       const gRate = Math.abs(targetG) > Math.abs(this.gLocStrain) ? 1.8 : 2.6;
       this.gLocStrain += (targetG - this.gLocStrain) * (1 - Math.exp(-gRate * dt));
 
-      const targetHaze =
-        this.cameraMode === 'chase' && this.platformCategory === 'jet' && ab > 0.04
-          ? ab * (this.settings.quality === 'high' ? 0.85 : 0.45)
-          : 0;
-      this.heatHazeLevel += (targetHaze - this.heatHazeLevel) * (1 - Math.exp(-6.0 * dt));
+      // Strictly ZERO heat haze in cockpit / gimbal cameras
+      const isCockpitOrGimbal =
+        this.cameraMode === 'fpv' ||
+        this.cameraMode === 'gopro' ||
+        this.cameraMode === 'gimbal';
+      const nozzles = JET_EXHAUST_NOZZLES[this.aircraftId];
+
+      if (isCockpitOrGimbal || this.platformCategory !== 'jet' || !nozzles || ab <= 0.04) {
+        this.heatHazeLevel = 0;
+        this.heatNozzleCount = 0;
+      } else {
+        this.camera.updateMatrixWorld();
+        const pose = this.getActiveRenderPose();
+        const camDist = this.camera.position.distanceTo(pose.position);
+        const distFade = 1.0 - smoothstepJS(32, 125, camDist);
+
+        this.tmpAftDir.set(0, 0, 1).applyQuaternion(pose.quaternion).normalize();
+        this.tmpToCam.copy(this.camera.position).sub(pose.position).normalize();
+        const rearVis = smoothstepJS(-0.15, 0.25, this.tmpToCam.dot(this.tmpAftDir));
+
+        const aspect = Math.max(0.5, this.camera.aspect || 16 / 9);
+        const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+
+        let projectedCount = 0;
+        let axisX = 0;
+        let axisY = 1;
+        let maxRx = 0.012;
+        let maxRy = 0.032;
+
+        for (let i = 0; i < nozzles.length && projectedCount < 2; i++) {
+          const nz = nozzles[i];
+          this.tmpNzStart.set(nz.x, nz.y, nz.z + 0.55).applyQuaternion(pose.quaternion).add(pose.position);
+          this.tmpNzCenter.set(nz.x, nz.y, nz.z + 2.3 + ab * 1.6).applyQuaternion(pose.quaternion).add(pose.position);
+          this.tmpNzEnd.set(nz.x, nz.y, nz.z + 5.0 + ab * 3.4).applyQuaternion(pose.quaternion).add(pose.position);
+
+          const dNozzle = Math.max(4.0, this.camera.position.distanceTo(this.tmpNzCenter));
+          this.tmpNzStart.project(this.camera);
+          this.tmpNzCenter.project(this.camera);
+          this.tmpNzEnd.project(this.camera);
+
+          if (this.tmpNzCenter.z < -1 || this.tmpNzCenter.z > 1) {
+            continue;
+          }
+
+          // Top-left UV origin matches Three.js r188 QuadGeometry & screenUV on both WebGPU & WebGL 2
+          const uCenter = this.tmpNzCenter.x * 0.5 + 0.5;
+          const vCenter = 0.5 - this.tmpNzCenter.y * 0.5;
+          if (uCenter < -0.2 || uCenter > 1.2 || vCenter < -0.2 || vCenter > 1.2) {
+            continue;
+          }
+
+          const uStart = this.tmpNzStart.x * 0.5 + 0.5;
+          const vStart = 0.5 - this.tmpNzStart.y * 0.5;
+          const uEnd = this.tmpNzEnd.x * 0.5 + 0.5;
+          const vEnd = 0.5 - this.tmpNzEnd.y * 0.5;
+
+          const dx = (uEnd - uStart) * aspect;
+          const dy = vEnd - vStart;
+          const segLen = Math.hypot(dx, dy);
+          if (projectedCount === 0) {
+            if (segLen >= 0.008) {
+              axisX = dx / segLen;
+              axisY = dy / segLen;
+            } else {
+              axisX = 0;
+              axisY = 1;
+            }
+          }
+
+          const rx = clamp(((nz.radius * (1.3 + ab * 0.4)) / (dNozzle * tanHalfFov)) * 0.5, 0.008, 0.034);
+          const ry = clamp(Math.max(segLen * 0.52, rx * 1.45), 0.022, 0.075);
+          if (rx > maxRx) maxRx = rx;
+          if (ry > maxRy) maxRy = ry;
+
+          if (projectedCount === 0) {
+            this.heatNozzle0 = [uCenter, vCenter];
+          } else {
+            this.heatNozzle1 = [uCenter, vCenter];
+          }
+          projectedCount += 1;
+        }
+
+        this.heatNozzleCount = projectedCount;
+        this.heatAxis = [axisX, axisY];
+        this.heatRadius = [maxRx, maxRy];
+
+        const targetHaze =
+          projectedCount > 0
+            ? ab * distFade * rearVis * (this.settings.quality === 'high' ? 0.92 : 0.62)
+            : 0;
+        if (targetHaze <= 0.001) {
+          this.heatHazeLevel = 0;
+        } else {
+          this.heatHazeLevel += (targetHaze - this.heatHazeLevel) * (1 - Math.exp(-8.5 * dt));
+        }
+      }
     } else {
       const decay = Math.exp(-4.0 * dt);
       this.gLocStrain *= decay;
-      this.heatHazeLevel *= decay;
+      this.heatHazeLevel = 0;
+      this.heatNozzleCount = 0;
       if (Math.abs(this.gLocStrain) < 0.002) this.gLocStrain = 0;
-      if (this.heatHazeLevel < 0.002) this.heatHazeLevel = 0;
     }
 
     const flirActive =
@@ -3118,7 +3321,13 @@ export class FpvEngine {
 
     // Regenerate Sky HDR PMREM IBL only when lighting preset changes
     this.rebuildSkyEnvironment(preset);
-    this.scene.environmentIntensity = ENV_INTENSITY_BY_PRESET[preset] ?? 0.78;
+    this.scene.environmentIntensity = ENV_INTENSITY_BY_PRESET[preset] ?? 0.82;
+
+    // Update aircraft atmospheric Fresnel rim lighting & sun direction
+    const rimSpec = AIRCRAFT_RIM_BY_PRESET[preset] ?? AIRCRAFT_RIM_BY_PRESET.daylight;
+    this.uAircraftRimColor.value.setHex(rimSpec.color);
+    this.uAircraftRimStrength.value = rimSpec.strength;
+    this.uAircraftSunDir.value.copy(getAtmospherePreset(preset).sunDir);
 
     const farDist = clamp(this.settings.drawDistance, 200, 1400);
     if (Math.abs(this.camera.far - farDist) > 0.5) {
@@ -3128,14 +3337,36 @@ export class FpvEngine {
 
     if (this.renderPipeline) {
       const bloomActive = this.settings.bloomEnabled && !this.replayExportActive;
+      const bloomThreshold =
+        preset === 'night' ? 1.24 : preset === 'sunset' ? 1.36 : 1.52;
+      const bloomStrength = !bloomActive
+        ? 0
+        : preset === 'night'
+          ? isHigh
+            ? 0.36
+            : 0.26
+          : preset === 'sunset'
+            ? isHigh
+              ? 0.28
+              : 0.2
+            : preset === 'overcast'
+              ? isHigh
+                ? 0.2
+                : 0.13
+              : isHigh
+                ? 0.22
+                : 0.14;
+      const bloomRadius =
+        preset === 'night' ? 0.48 : preset === 'sunset' ? 0.44 : 0.38;
+
       this.renderPipeline.update({
         aoEnabled: this.aoEnabled,
         aoStrength: isHigh ? 0.72 : 0.58,
         aoSamples: isHigh ? 12 : 8,
         bloomEnabled: bloomActive,
-        bloomStrength: bloomActive ? (isHigh ? 0.26 : 0.18) : 0,
-        bloomThreshold: 1.45,
-        bloomRadius: 0.42,
+        bloomStrength,
+        bloomThreshold,
+        bloomRadius,
       });
     }
 
@@ -4688,6 +4919,11 @@ export class FpvEngine {
     this.kamikaze.dispose();
     this.currentMap?.dispose();
     this.currentMap = null;
+
+    for (const m of this.aircraftNodeMats) {
+      m.dispose();
+    }
+    this.aircraftNodeMats.clear();
 
     if (this.droneModel) {
       this.scene.remove(this.droneModel.root);
