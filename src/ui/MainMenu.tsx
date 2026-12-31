@@ -363,7 +363,7 @@ export function MainMenu({
       {/* ==================== STAGE 2: HANGAR / MISSION SETUP ==================== */}
       {screen === 'setup' && !showSettings && (
         <div
-          className="relative h-full w-full overflow-hidden flex flex-col justify-between"
+          className="relative h-full w-full overflow-hidden flex flex-col sm:flex-row gap-3 sm:gap-4"
           style={{
             paddingTop: 'max(14px, calc(env(safe-area-inset-top, 0px) + 10px))',
             paddingRight: 'max(16px, calc(env(safe-area-inset-right, 0px) + 12px))',
@@ -371,9 +371,9 @@ export function MainMenu({
             paddingLeft: 'max(16px, calc(env(safe-area-inset-left, 0px) + 12px))',
           }}
         >
-          {/* UPPER ROW: single frosted hangar panel with aircraft showcase */}
-          <div className="flex items-start justify-between gap-4 min-h-0 flex-1">
-            <section className="w-full max-w-[376px] max-h-full overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden rounded-xl bg-black/45 backdrop-blur-md border border-white/10 p-3 sm:p-3.5 space-y-3">
+          {/* LEFT COLUMN: full-height frosted hangar panel with zero overflow */}
+          <div className="flex items-start min-h-0 shrink-0 sm:w-[364px] sm:max-h-full">
+            <section className="w-full max-w-[376px] sm:max-w-full max-h-full overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden rounded-xl bg-black/45 backdrop-blur-md border border-white/10 p-3 sm:p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-medium tracking-wide text-zinc-400">Hangar</div>
                 <button
@@ -502,9 +502,9 @@ export function MainMenu({
             </section>
           </div>
 
-          {/* BOTTOM EDGE: wrapping map strip + launch block */}
-          <div className="flex flex-wrap sm:flex-nowrap items-end justify-between gap-3 pt-2.5">
-            <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-black/45 backdrop-blur-md border border-white/10 p-1.5 max-w-full sm:max-w-[calc(100vw-300px)]">
+          {/* RIGHT COLUMN: open 3D space + bottom-aligned map strip, preview card & launch */}
+          <div className="flex-1 min-w-0 flex flex-wrap lg:flex-nowrap items-end justify-end gap-3 mt-auto">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-black/45 backdrop-blur-md border border-white/10 p-1.5 max-w-full lg:max-w-[calc(100%-290px)]">
               {PRESET_MAPS.map((map) => {
                 const isSelected = !customFile && selectedPresetId === map.id;
                 return (
@@ -546,7 +546,7 @@ export function MainMenu({
             </div>
 
             {/* Bottom-Right Map Preview Card, Summary & Launch Button */}
-            <div className="flex flex-col items-end gap-2 shrink-0 ml-auto">
+            <div className="flex flex-col items-end gap-2 shrink-0">
               <div className="w-60 sm:w-[272px] rounded-xl overflow-hidden bg-black/50 backdrop-blur-md border border-white/10 shadow-2xl">
                 {!customFile || hoveredPresetId !== null ? (
                   <div className="relative aspect-video w-full overflow-hidden bg-[#080c13]">
