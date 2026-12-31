@@ -1,4 +1,16 @@
 import * as THREE from 'three';
+import {
+  Fn,
+  abs,
+  float,
+  length,
+  max,
+  min,
+  positionWorld,
+  smoothstep,
+  uniform,
+  vec2,
+} from 'three/tsl';
 import type { LightingPreset, MapBuildResult, MapTargetZone, MapVisualSettings, TrimeshColliderData } from './types';
 import {
   configureTexture,
@@ -9,6 +21,7 @@ import {
   createTracker,
   finalizeProceduralResult,
   getAtmospherePreset,
+  getNightEmissiveScale,
   populateInstancedMesh,
   type InstanceTransform,
 } from './CityBuilder';
@@ -19,6 +32,9 @@ import {
   placeHeroGlb,
 } from './MapAssetHelper';
 import {
+  createMultiScaleGroundMaterial,
+  createNightEmissiveInstancedMaterial,
+  createNightLightPoolMaterial,
   createOceanNodeMaterial,
   createOceanUniformSet,
   updateOceanUniformSet,
@@ -157,6 +173,7 @@ interface OceanAtmospherePreset {
     sunColor: THREE.Color;
     sunSpecStrength: number;
     horizonColor: THREE.Color;
+    zenithColor: THREE.Color;
     fresnelStrength: number;
   };
 }
@@ -176,9 +193,10 @@ function getOceanAtmospherePreset(preset: LightingPreset): OceanAtmospherePreset
           sunDir: p.sunDir.clone(),
           sheenColor: p.antiHorizon.clone().lerp(p.mid, 0.35),
           sunColor: new THREE.Color(p.sunLightColor).lerp(p.goldenHorizon, 0.35),
-          sunSpecStrength: 0.95,
+          sunSpecStrength: 1.38,
           horizonColor,
-          fresnelStrength: 0.68,
+          zenithColor: p.zenith.clone(),
+          fresnelStrength: 0.78,
         },
       };
     }
@@ -191,9 +209,10 @@ function getOceanAtmospherePreset(preset: LightingPreset): OceanAtmospherePreset
           sunDir: p.sunDir.clone(),
           sheenColor: p.mid.clone().lerp(p.antiHorizon, 0.5),
           sunColor: new THREE.Color(p.sunLightColor),
-          sunSpecStrength: 0.1,
+          sunSpecStrength: 0.24,
           horizonColor,
-          fresnelStrength: 0.56,
+          zenithColor: p.zenith.clone(),
+          fresnelStrength: 0.68,
         },
       };
     }
@@ -206,9 +225,10 @@ function getOceanAtmospherePreset(preset: LightingPreset): OceanAtmospherePreset
           sunDir: p.sunDir.clone(),
           sheenColor: p.mid.clone().lerp(p.goldenHorizon, 0.35),
           sunColor: new THREE.Color(p.sunLightColor).lerp(p.goldenHorizon, 0.25),
-          sunSpecStrength: 0.58,
+          sunSpecStrength: 0.96,
           horizonColor,
-          fresnelStrength: 0.64,
+          zenithColor: p.zenith.clone(),
+          fresnelStrength: 0.74,
         },
       };
     }
@@ -222,13 +242,72 @@ function getOceanAtmospherePreset(preset: LightingPreset): OceanAtmospherePreset
           sunDir: p.sunDir.clone(),
           sheenColor: p.antiHorizon.clone().lerp(p.warmHorizon, 0.45),
           sunColor: p.goldenHorizon.clone().lerp(new THREE.Color(p.sunLightColor), 0.45),
-          sunSpecStrength: 1.35,
+          sunSpecStrength: 1.72,
           horizonColor,
-          fresnelStrength: 0.78,
+          zenithColor: p.zenith.clone(),
+          fresnelStrength: 0.84,
         },
       };
     }
   }
+}
+
+const WARSHIP_SPECS: ReadonlyArray<{ x: number; z: number; rotY: number; moving: boolean }> = [
+  { x: 75, z: -122, rotY: Math.PI / 2, moving: false },
+  { x: 85, z: 78, rotY: Math.PI / 2, moving: false },
+  { x: 560, z: -40, rotY: 0, moving: true },
+  { x: 780, z: -460, rotY: 0, moving: true },
+  { x: 680, z: 440, rotY: 0, moving: true },
+];
+
+/**
+ * Builds a pure TSL 2D SDF mask for ocean foam hugging piers, mainland coast, islands, and warships.
+ */
+function buildNavalShoreFoamMask() {
+  const sdBox = (
+    p: ReturnType<typeof vec2>,
+    cx: number,
+    cz: number,
+    hx: number,
+    hz: number
+  ) => {
+    const q = abs(p.sub(vec2(cx, cz))).sub(vec2(hx, hz));
+    return length(max(q, vec2(0.0, 0.0))).add(min(max(q.x, q.y), float(0.0)));
+  };
+
+  return Fn(() => {
+    const p = positionWorld.xz;
+    // Mainland apron & 3 piers
+    const dMain = sdBox(p, -400, -20, 280, 800);
+    const dPier1 = sdBox(p, 20, 205, 140, 85);
+    const dPier2 = sdBox(p, 45, -22.5, 165, 67.5);
+    const dPier3 = sdBox(p, 30, -315, 150, 65);
+    const dCoast = max(p.x.sub(-690.0), float(0.0));
+
+    // Offshore islands
+    const dIslet = length(p.sub(vec2(LIGHTHOUSE_ISLET.x, LIGHTHOUSE_ISLET.z))).sub(
+      LIGHTHOUSE_ISLET.radius * 0.86
+    );
+    const dNorth = length(p.sub(vec2(ISLAND_NORTH.x, ISLAND_NORTH.z))).sub(
+      ISLAND_NORTH.radius * 0.88
+    );
+    const dSouth = length(p.sub(vec2(ISLAND_SOUTH.x, ISLAND_SOUTH.z))).sub(
+      ISLAND_SOUTH.radius * 0.88
+    );
+
+    let d = min(min(dMain, dPier1), min(dPier2, dPier3));
+    d = min(d, dCoast);
+    d = min(d, min(dIslet, min(dNorth, dSouth)));
+
+    // 5 warships (oriented box SDF)
+    for (const ws of WARSHIP_SPECS) {
+      const isEW = Math.abs(Math.sin(ws.rotY)) > 0.5;
+      const dShip = sdBox(p, ws.x, ws.z, isEW ? 60 : 8.8, isEW ? 8.8 : 60);
+      d = min(d, dShip);
+    }
+
+    return float(1.0).sub(smoothstep(0.0, 9.0, max(d, float(0.0))));
+  })();
 }
 
 function createDockConcreteTexture(): THREE.CanvasTexture {
@@ -361,10 +440,11 @@ export async function buildNavalPortMap(
 
   const seaHandle = createOceanNodeMaterial({
     baseColor: initialOcean.tint,
-    roughness: 0.14,
+    roughness: 0.13,
     metalness: 0.18,
-    envMapIntensity: 1.55,
+    envMapIntensity: 1.6,
     sharedUniforms: oceanUniforms,
+    shoreFoamMaskNode: buildNavalShoreFoamMask(),
   });
   const seaMat = tracker.trackMat(seaHandle.material);
   const seaMesh = new THREE.Mesh(tracker.trackGeo(new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE)), seaMat);
@@ -389,14 +469,15 @@ export async function buildNavalPortMap(
   // Full 4500m × 4500m sea floor slab collider (extends beyond PhysicsWorld's ±1600m default slab)
   addBoxCollider(0, -0.6, 0, MAP_SIZE, 1.2, MAP_SIZE);
 
-  // Shared materials
+  // Shared materials (dual-scale TSL concrete & alpine rock)
   const unitBoxGeo = tracker.trackGeo(new THREE.BoxGeometry(1, 1, 1));
   const dockTex = tracker.trackTex(createDockConcreteTexture());
   const dockMat = tracker.trackMat(
-    new THREE.MeshStandardMaterial({
+    createMultiScaleGroundMaterial({
+      archetype: 'port_concrete',
       map: dockTex,
-      color: 0xffffff,
-      roughness: 0.88,
+      baseRepeat: 12,
+      roughness: 0.84,
       metalness: 0.06,
     })
   );
@@ -406,17 +487,28 @@ export async function buildNavalPortMap(
   const darkSteelMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({ color: 0x3a434e, roughness: 0.52, metalness: 0.62 })
   );
+  const darkGlassMat = tracker.trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x162230, roughness: 0.2, metalness: 0.76 })
+  );
   const hdrLightMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  const uNightLightScale = uniform(getNightEmissiveScale(visual.lightingPreset));
+  const nightEmissiveMat = tracker.trackMat(
+    createNightEmissiveInstancedMaterial(uNightLightScale)
+  );
+  const lightPoolMat = tracker.trackMat(createNightLightPoolMaterial(uNightLightScale));
   const islandMat = tracker.trackMat(
-    new THREE.MeshStandardMaterial({
+    createMultiScaleGroundMaterial({
+      archetype: 'alpine_rock',
+      vertexColors: true,
       roughness: 0.94,
       metalness: 0.02,
-      vertexColors: true,
     })
   );
 
   const beaconPositions: THREE.Vector3[] = [];
   const staticLightItems: InstanceTransform[] = [];
+  const lightPoleItems: InstanceTransform[] = [];
+  const lightPoolItems: InstanceTransform[] = [];
   const markingItems: InstanceTransform[] = [];
 
   // =========================================================================
@@ -446,7 +538,7 @@ export async function buildNavalPortMap(
   addPierSlab(-120, 210, -90, 45); // Pier 2: Central Naval & Crane Pier
   addPierSlab(-120, 180, -380, -250); // Pier 3: North Fuel Jetty
 
-  // Coastal Jet Runway (1400m × 44m at x = -560)
+  // Coastal Jet Runway (1400m × 44m at x = -560) — dual-scale TSL asphalt
   const runwayX = -560;
   const runwayZ = -20;
   const runwayLen = 1400;
@@ -454,7 +546,15 @@ export async function buildNavalPortMap(
   const runwayTex = tracker.trackTex(createRunwayTexture());
   const runwayMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(runwayW, runwayLen)),
-    tracker.trackMat(new THREE.MeshStandardMaterial({ map: runwayTex, roughness: 0.84, metalness: 0.08 }))
+    tracker.trackMat(
+      createMultiScaleGroundMaterial({
+        archetype: 'runway_asphalt',
+        map: runwayTex,
+        preserveMapUv: true,
+        roughness: 0.82,
+        metalness: 0.08,
+      })
+    )
   );
   runwayMesh.rotation.x = -Math.PI / 2;
   runwayMesh.position.set(runwayX, PIER_Y + 0.08, runwayZ);
@@ -463,8 +563,15 @@ export async function buildNavalPortMap(
 
   const whiteMark = new THREE.Color(0xe6e4de);
   const yellowMark = new THREE.Color(0xdca834);
-  const amberLight = new THREE.Color(2.6, 1.55, 0.4);
-  const greenLight = new THREE.Color(0.35, 2.5, 0.85);
+  const whiteRunwayLight = new THREE.Color(2.6, 2.55, 2.35);
+  const amberLight = new THREE.Color(2.9, 1.65, 0.35);
+  const sodiumLight = new THREE.Color(3.2, 1.85, 0.45);
+  const sodiumPoolCol = new THREE.Color(1.0, 0.62, 0.22);
+  const greenLight = new THREE.Color(0.35, 3.0, 0.95);
+  const redLight = new THREE.Color(3.2, 0.25, 0.18);
+  const cyanWinLight = new THREE.Color(1.2, 2.2, 2.5);
+  const warmWorkLight = new THREE.Color(2.6, 1.75, 0.65);
+
   for (const tz of [runwayZ - runwayLen * 0.5 + 24, runwayZ + runwayLen * 0.5 - 24]) {
     for (let sx = -16; sx <= 16; sx += 4) {
       if (Math.abs(sx) < 2) continue;
@@ -477,35 +584,103 @@ export async function buildNavalPortMap(
   for (const ex of [-runwayW * 0.5 + 1.4, runwayW * 0.5 - 1.4]) {
     markingItems.push({ x: runwayX + ex, y: PIER_Y + 0.11, z: runwayZ, sx: 0.55, sy: 0.03, sz: runwayLen - 16, color: yellowMark });
   }
-  for (let z = runwayZ - runwayLen * 0.5; z <= runwayZ + runwayLen * 0.5; z += 54) {
-    const isEnd = Math.abs(z - runwayZ) > runwayLen * 0.5 - 58;
-    const col = isEnd ? greenLight : amberLight;
+  // Runway edge white/amber lights (last 300m warning zone in amber)
+  for (let z = runwayZ - runwayLen * 0.5; z <= runwayZ + runwayLen * 0.5; z += 50) {
+    const isWarn = Math.abs(z - runwayZ) > runwayLen * 0.5 - 300;
+    const col = isWarn ? amberLight : whiteRunwayLight;
     staticLightItems.push(
-      { x: runwayX - runwayW * 0.5 - 2.4, y: PIER_Y + 0.55, z, sx: 0.7, sy: 0.7, sz: 0.7, color: col },
-      { x: runwayX + runwayW * 0.5 + 2.4, y: PIER_Y + 0.55, z, sx: 0.7, sy: 0.7, sz: 0.7, color: col }
+      { x: runwayX - runwayW * 0.5 - 2.4, y: PIER_Y + 0.55, z, sx: 0.72, sy: 0.72, sz: 0.72, color: col },
+      { x: runwayX + runwayW * 0.5 + 2.4, y: PIER_Y + 0.55, z, sx: 0.72, sy: 0.72, sz: 0.72, color: col }
     );
+  }
+  // Threshold green bars & red approach lines at both ends
+  for (const tz of [runwayZ - runwayLen * 0.5, runwayZ + runwayLen * 0.5]) {
+    for (let sx = -20; sx <= 20; sx += 5) {
+      staticLightItems.push({ x: runwayX + sx, y: PIER_Y + 0.48, z: tz, sx: 0.75, sy: 0.6, sz: 0.75, color: greenLight });
+    }
+    const dir = tz < runwayZ ? -1 : 1;
+    for (let d = 18; d <= 90; d += 18) {
+      const az = tz + dir * d;
+      staticLightItems.push({ x: runwayX, y: PIER_Y + 0.55, z: az, sx: 4.8, sy: 0.55, sz: 0.72, color: redLight });
+    }
+  }
+
+  // Sharp-Edged Port Control Tower (x = -468, z = 45) with HDR glowing night windows
+  const towerX = -468;
+  const towerZ = 45;
+  const towerBase = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(12, 7, 12)), seawallMat);
+  towerBase.position.set(towerX, PIER_Y + 3.5, towerZ);
+  towerBase.receiveShadow = true;
+  const towerShaft = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(6.8, 18, 6.8)), seawallMat);
+  towerShaft.position.set(towerX, PIER_Y + 16, towerZ);
+  towerShaft.receiveShadow = true;
+  const towerCab = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(11.6, 4.2, 11.6)), darkGlassMat);
+  towerCab.position.set(towerX, PIER_Y + 27.1, towerZ);
+  const towerRoof = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(12.8, 1.2, 12.8)), darkSteelMat);
+  towerRoof.position.set(towerX, PIER_Y + 29.8, towerZ);
+  tracker.root.add(towerBase, towerShaft, towerCab, towerRoof);
+  heroMeshes.push(towerBase, towerShaft, towerCab, towerRoof);
+  addBoxCollider(towerX, PIER_Y + 3.5, towerZ, 12, 7, 12);
+  addBoxCollider(towerX, PIER_Y + 16, towerZ, 6.8, 18, 6.8);
+  addBoxCollider(towerX, PIER_Y + 27.6, towerZ, 12.8, 5.4, 12.8);
+  beaconPositions.push(new THREE.Vector3(towerX, PIER_Y + 31.2, towerZ));
+  staticLightItems.push(
+    { x: towerX, y: PIER_Y + 27.1, z: towerZ + 5.9, sx: 10.2, sy: 1.7, sz: 0.22, color: cyanWinLight },
+    { x: towerX, y: PIER_Y + 27.1, z: towerZ - 5.9, sx: 10.2, sy: 1.7, sz: 0.22, color: cyanWinLight },
+    { x: towerX + 5.9, y: PIER_Y + 27.1, z: towerZ, sx: 0.22, sy: 1.7, sz: 10.2, color: cyanWinLight },
+    { x: towerX - 5.9, y: PIER_Y + 27.1, z: towerZ, sx: 0.22, sy: 1.7, sz: 10.2, color: cyanWinLight },
+    { x: towerX, y: PIER_Y + 16, z: towerZ + 3.5, sx: 2.2, sy: 1.1, sz: 0.2, color: warmWorkLight },
+    { x: towerX, y: PIER_Y + 20, z: towerZ + 3.5, sx: 2.2, sy: 1.1, sz: 0.2, color: warmWorkLight }
+  );
+
+  // Pier sodium floodlight poles & ground additive light pools (zero PointLight cost!)
+  const addFloodlightPole = (px: number, pz: number, poolSize = 20) => {
+    lightPoleItems.push({ x: px, y: PIER_Y + 7.0, z: pz, sx: 0.55, sy: 14.0, sz: 0.55 });
+    staticLightItems.push({ x: px, y: PIER_Y + 14.25, z: pz, sx: 2.4, sy: 0.55, sz: 1.2, color: sodiumLight });
+    lightPoolItems.push({ x: px, y: PIER_Y + 0.09, z: pz, sx: poolSize, sy: 1, sz: poolSize, color: sodiumPoolCol });
+  };
+  for (let z = -740; z <= 720; z += 95) {
+    addFloodlightPole(-126, z, 24);
+  }
+  for (const px of [-90, -20, 50, 120]) {
+    addFloodlightPole(px, 126, 18);
+    addFloodlightPole(px, 284, 18);
+    addFloodlightPole(px, 40, 18);
+    addFloodlightPole(px, -372, 18);
   }
 
   // Central Spawn Helipad on Pier 2 at (0, 3.28, 22)
   const helipadTex = createHelipadTextures('#0ea5e9');
   tracker.trackTex(helipadTex.map);
   tracker.trackTex(helipadTex.emissiveMap);
+  const getHelipadEmissive = (preset: LightingPreset) =>
+    preset === 'night' ? 2.1 : preset === 'sunset' ? 1.45 : preset === 'overcast' ? 0.45 : 0.25;
+  const helipadMat = tracker.trackMat(
+    new THREE.MeshStandardMaterial({
+      map: helipadTex.map,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: helipadTex.emissiveMap,
+      emissiveIntensity: getHelipadEmissive(visual.lightingPreset),
+      roughness: 0.55,
+    })
+  );
   const helipadMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(24, 24)),
-    tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: helipadTex.map,
-        emissive: new THREE.Color(0xffffff),
-        emissiveMap: helipadTex.emissiveMap,
-        emissiveIntensity: 1.4,
-        roughness: 0.55,
-      })
-    )
+    helipadMat
   );
   helipadMesh.rotation.x = -Math.PI / 2;
   helipadMesh.position.set(0, PIER_Y + 0.09, 22);
   helipadMesh.receiveShadow = true;
   tracker.root.add(helipadMesh);
+  // 12 green/cyan perimeter HDR lights around Pier 2 spawn helipad
+  for (const offset of [-8, 0, 8]) {
+    staticLightItems.push(
+      { x: offset, y: PIER_Y + 0.42, z: 10, sx: 0.65, sy: 0.5, sz: 0.65, color: greenLight },
+      { x: offset, y: PIER_Y + 0.42, z: 34, sx: 0.65, sy: 0.5, sz: 0.65, color: greenLight },
+      { x: -12, y: PIER_Y + 0.42, z: 22 + offset, sx: 0.65, sy: 0.5, sz: 0.65, color: cyanWinLight },
+      { x: 12, y: PIER_Y + 0.42, z: 22 + offset, sx: 0.65, sy: 0.5, sz: 0.65, color: cyanWinLight }
+    );
+  }
 
   // =========================================================================
   // 3. COASTAL RIDGE & ROCKY OFFSHORE ISLANDS (+ RAPIER TRIMESHES)
@@ -573,18 +748,18 @@ export async function buildNavalPortMap(
       addBoxCollider(cp.x, PIER_Y + 24.5, cp.z, 36.5, 7.0, 11.0);
     }
     beaconPositions.push(new THREE.Vector3(cp.x, PIER_Y + 28.6, cp.z));
+    // Steady aviation obstruction warning lamps at gantry boom ends + warm under-portal worklights
+    staticLightItems.push(
+      { x: cp.x, y: PIER_Y + 26.8, z: cp.z - 17.2, sx: 0.85, sy: 0.85, sz: 0.85, color: redLight },
+      { x: cp.x, y: PIER_Y + 26.8, z: cp.z + 17.2, sx: 0.85, sy: 0.85, sz: 0.85, color: redLight },
+      { x: cp.x, y: PIER_Y + 20.6, z: cp.z, sx: 8.5, sy: 0.4, sz: 1.2, color: warmWorkLight }
+    );
   }
 
   // =========================================================================
   // 5. WARSHIPS / FRIGATES (2 DOCKED + 3 OFFSHORE, CARDINAL ORIENTATIONS)
   // =========================================================================
-  const warshipSpecs: ReadonlyArray<{ x: number; z: number; rotY: number; moving: boolean }> = [
-    { x: 75, z: -122, rotY: Math.PI / 2, moving: false },
-    { x: 85, z: 78, rotY: Math.PI / 2, moving: false },
-    { x: 560, z: -40, rotY: 0, moving: true },
-    { x: 780, z: -460, rotY: 0, moving: true },
-    { x: 680, z: 440, rotY: 0, moving: true },
-  ];
+  const warshipSpecs = WARSHIP_SPECS;
   const wakeMat = tracker.trackMat(
     new THREE.MeshBasicMaterial({ color: 0xdbeafe, transparent: true, opacity: 0.36, depthWrite: false })
   );
@@ -592,6 +767,8 @@ export async function buildNavalPortMap(
   const fallbackHullMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({ color: 0x56606b, roughness: 0.58, metalness: 0.35 })
   );
+  const bridgeWinLight = new THREE.Color(2.2, 1.7, 0.9);
+  const mastWhiteLight = new THREE.Color(2.5, 2.6, 2.8);
   for (const ws of warshipSpecs) {
     if (warshipGlb) {
       placeHeroGlb(warshipGlb, { x: ws.x, y: 0, z: ws.z }, ws.rotY, 1.0, tracker.root, heroMeshes, visual.shadowsEnabled, true);
@@ -620,6 +797,34 @@ export async function buildNavalPortMap(
       wakeMeshes.push(wake);
     }
     beaconPositions.push(new THREE.Vector3(ws.x, 38.5, ws.z));
+
+    // Oriented ship bridge windows, port/starboard nav lamps, masthead lamp & stern helipad ring lights
+    const cosR = Math.cos(ws.rotY);
+    const sinR = Math.sin(ws.rotY);
+    const pushShipLight = (lx: number, ly: number, lz: number, sx: number, sy: number, sz: number, color: THREE.Color) => {
+      staticLightItems.push({
+        x: ws.x + lx * cosR + lz * sinR,
+        y: ly,
+        z: ws.z - lx * sinR + lz * cosR,
+        sx,
+        sy,
+        sz,
+        ry: ws.rotY,
+        color,
+      });
+    };
+    pushShipLight(0, 18.2, -22.2, 8.8, 1.35, 0.45, bridgeWinLight);
+    pushShipLight(-6.8, 18.2, -8, 0.45, 1.35, 16.0, bridgeWinLight);
+    pushShipLight(6.8, 18.2, -8, 0.45, 1.35, 16.0, bridgeWinLight);
+    pushShipLight(-8.6, 10.6, -12, 0.85, 0.85, 0.85, redLight);
+    pushShipLight(8.6, 10.6, -12, 0.85, 0.85, 0.85, greenLight);
+    pushShipLight(0, 34.2, -6, 0.9, 0.9, 0.9, mastWhiteLight);
+    for (const hz of [36, 44, 52]) {
+      pushShipLight(-6.2, 9.6, hz, 0.65, 0.55, 0.65, greenLight);
+      pushShipLight(6.2, 9.6, hz, 0.65, 0.55, 0.65, greenLight);
+    }
+    pushShipLight(-3.0, 9.6, 54, 0.65, 0.55, 0.65, amberLight);
+    pushShipLight(3.0, 9.6, 54, 0.65, 0.55, 0.65, amberLight);
   }
 
   // =========================================================================
@@ -700,6 +905,9 @@ export async function buildNavalPortMap(
       tracker.root.add(box);
     }
     addBoxCollider(-235, PIER_Y + 8.5, wz, 42, 17, 58);
+    // Loading bay sodium lamps & ground light pool facing the quay
+    staticLightItems.push({ x: -213, y: PIER_Y + 12.2, z: wz, sx: 0.6, sy: 0.75, sz: 5.5, color: sodiumLight });
+    lightPoolItems.push({ x: -206, y: PIER_Y + 0.09, z: wz, sx: 18, sy: 1, sz: 18, color: sodiumPoolCol });
   }
 
   // =========================================================================
@@ -724,6 +932,15 @@ export async function buildNavalPortMap(
   const lanternZ = lighthouseGlb ? lhZ + 0.6 : lhZ;
   const lanternY = lighthouseGlb ? lhY + 33.4 : lhY + 31.5;
   beaconPositions.push(new THREE.Vector3(lanternX, lhY + 35.8, lanternZ));
+  staticLightItems.push({
+    x: lanternX,
+    y: lanternY,
+    z: lanternZ,
+    sx: 1.8,
+    sy: 2.4,
+    sz: 1.8,
+    color: new THREE.Color(3.6, 2.6, 1.0),
+  });
 
   // Rotating volumetric lighthouse light cones
   const beamGroup = new THREE.Group();
@@ -851,7 +1068,7 @@ export async function buildNavalPortMap(
     tracker.root.add(m);
   }
 
-  // Markings, static lights, and beacons
+  // Markings, floodlight poles, additive ground light pools, preset-gated HDR lights & beacons
   const markingMesh = populateInstancedMesh(
     unitBoxGeo,
     tracker.trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 })),
@@ -859,7 +1076,12 @@ export async function buildNavalPortMap(
     false,
     true
   );
-  const staticLightMesh = populateInstancedMesh(unitBoxGeo, hdrLightMat, staticLightItems, false, false);
+  const lightPoleMesh = populateInstancedMesh(unitBoxGeo, darkSteelMat, lightPoleItems, false, true);
+  const poolGeo = tracker.trackGeo(new THREE.PlaneGeometry(1, 1));
+  poolGeo.rotateX(-Math.PI / 2);
+  const lightPoolMesh = populateInstancedMesh(poolGeo, lightPoolMat, lightPoolItems, false, false);
+  lightPoolMesh.visible = visual.lightingPreset === 'night' || visual.lightingPreset === 'sunset';
+  const staticLightMesh = populateInstancedMesh(unitBoxGeo, nightEmissiveMat, staticLightItems, false, false);
   const beaconMesh = populateInstancedMesh(
     unitBoxGeo,
     hdrLightMat,
@@ -867,7 +1089,7 @@ export async function buildNavalPortMap(
     false,
     false
   );
-  tracker.root.add(markingMesh, staticLightMesh, beaconMesh);
+  tracker.root.add(markingMesh, lightPoleMesh, lightPoolMesh, staticLightMesh, beaconMesh);
 
   const targetZones: MapTargetZone[] = [
     {
@@ -957,7 +1179,10 @@ export async function buildNavalPortMap(
       const showBeam = opts.lightingPreset === 'night' || opts.lightingPreset === 'sunset';
       beamGroup.visible = showBeam;
       beamMat.opacity = opts.lightingPreset === 'night' ? 0.26 : 0.16;
-      const cast = opts.shadowsEnabled && opts.lightingPreset !== 'overcast';
+      uNightLightScale.value = getNightEmissiveScale(opts.lightingPreset);
+      lightPoolMesh.visible = showBeam;
+      helipadMat.emissiveIntensity = getHelipadEmissive(opts.lightingPreset);
+      const cast = opts.shadowsEnabled;
       for (const m of heroMeshes) {
         m.castShadow = cast;
         m.receiveShadow = true;
