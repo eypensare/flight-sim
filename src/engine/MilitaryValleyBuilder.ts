@@ -21,6 +21,7 @@ import {
 import {
   createMultiScaleGroundMaterial,
   createNightEmissiveInstancedMaterial,
+  createPbrContainerMaterial,
 } from './TacticalShaders';
 
 function clampByte(v: number): number {
@@ -511,6 +512,7 @@ export function buildMilitaryValleyMap(
   // Instance buckets
   const concreteItems: InstanceTransform[] = [];
   const steelItems: InstanceTransform[] = [];
+  const containerItems: InstanceTransform[] = [];
   const rockItems: InstanceTransform[] = [];
   const glassItems: InstanceTransform[] = [];
   const markingItems: InstanceTransform[] = [];
@@ -598,8 +600,9 @@ export function buildMilitaryValleyMap(
     tracker.trackMat(
       createMultiScaleGroundMaterial({
         archetype: 'arid_valley',
-        map: valleyGroundTex.map,
-        baseRepeat: 36,
+        pbrSet: 'desert',
+        pbrTileSizeM: 18,
+        baseColor: 0x9e8c72,
         roughness: 0.95,
         metalness: 0.03,
         vertexColors: true,
@@ -609,14 +612,15 @@ export function buildMilitaryValleyMap(
   terrainMesh.receiveShadow = true;
   tracker.root.add(terrainMesh);
 
-  // Seamless outer ground skirt (dual-scale TSL arid valley)
+  // Seamless outer ground skirt (dual-scale PBR TSL arid valley)
   const skirtMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(13500, 13500)),
     tracker.trackMat(
       createMultiScaleGroundMaterial({
         archetype: 'arid_valley',
-        map: valleyGroundTex.map,
-        baseRepeat: 36,
+        pbrSet: 'desert',
+        pbrTileSizeM: 22,
+        baseColor: 0x9e8c72,
         roughness: 0.96,
         metalness: 0.02,
       })
@@ -644,15 +648,20 @@ export function buildMilitaryValleyMap(
     tracker.trackMat(
       createMultiScaleGroundMaterial({
         archetype: 'runway_asphalt',
+        pbrSet: 'asphalt',
         map: runwayTex,
         preserveMapUv: true,
+        pbrTileSizeM: 12,
         roughness: 0.84,
         metalness: 0.08,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       })
     )
   );
   runwayMesh.rotation.x = -Math.PI / 2;
-  runwayMesh.position.set(0, 0.04, 70);
+  runwayMesh.position.set(0, 0.05, 70);
   runwayMesh.receiveShadow = true;
   tracker.root.add(runwayMesh);
 
@@ -660,9 +669,14 @@ export function buildMilitaryValleyMap(
   const apronMat = tracker.trackMat(
     createMultiScaleGroundMaterial({
       archetype: 'port_concrete',
-      baseColor: 0x62605b,
+      pbrSet: 'concrete',
+      pbrTileSizeM: 14,
+      baseColor: 0x827f78,
       roughness: 0.88,
       metalness: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     })
   );
   const addFlatRoad = (x: number, z: number, w: number, d: number, y = 0.03) => {
@@ -688,15 +702,15 @@ export function buildMilitaryValleyMap(
   for (const tz of [604, -464]) {
     for (let sx = -16; sx <= 16; sx += 4) {
       if (Math.abs(sx) < 2) continue;
-      markingItems.push({ x: sx, y: 0.06, z: tz, sx: 1.6, sy: 0.02, sz: 16, color: whiteMark });
+      markingItems.push({ x: sx, y: 0.08, z: tz, sx: 1.6, sy: 0.02, sz: 16, color: whiteMark });
     }
   }
   for (let z = -444; z <= 586; z += 22) {
-    markingItems.push({ x: 0, y: 0.06, z, sx: 0.65, sy: 0.02, sz: 11, color: whiteMark });
+    markingItems.push({ x: 0, y: 0.08, z, sx: 0.65, sy: 0.02, sz: 11, color: whiteMark });
   }
   // Runway edge solid lines
   for (const ex of [-19.6, 19.6]) {
-    markingItems.push({ x: ex, y: 0.06, z: 70, sx: 0.5, sy: 0.02, sz: 1088, color: yellowMark });
+    markingItems.push({ x: ex, y: 0.08, z: 70, sx: 0.5, sy: 0.02, sz: 1088, color: yellowMark });
   }
 
   // Night-mode HDR runway edge lights (sharp small prismatic fixtures)
@@ -872,7 +886,7 @@ export function buildMilitaryValleyMap(
     const h = 3.2;
     for (let s = 0; s < stack; s++) {
       const cy = h * 0.5 + s * h;
-      steelItems.push({
+      containerItems.push({
         x: cx,
         y: cy,
         z: cz,
@@ -1138,6 +1152,13 @@ export function buildMilitaryValleyMap(
   // =========================================================================
   const concreteMesh = populateInstancedMesh(unitBoxGeo, concreteMat, concreteItems, true, true);
   const steelMesh = populateInstancedMesh(unitBoxGeo, steelMat, steelItems, true, true);
+  const containerMesh = populateInstancedMesh(
+    unitBoxGeo,
+    tracker.trackMat(createPbrContainerMaterial({ tileSizeM: 2.8, metalness: 0.4, normalScale: 1.1 })),
+    containerItems,
+    true,
+    true
+  );
   const rockMesh = populateInstancedMesh(rockOutcropGeo, terrainRockMat, rockItems, true, true);
   const glassMesh = populateInstancedMesh(unitBoxGeo, darkGlassMat, glassItems, false, true);
   const markingMesh = populateInstancedMesh(unitBoxGeo, markingMat, markingItems, false, true);
@@ -1151,11 +1172,12 @@ export function buildMilitaryValleyMap(
     false
   );
 
-  tracker.shadowCastersPrimary.push(concreteMesh, steelMesh);
+  tracker.shadowCastersPrimary.push(concreteMesh, steelMesh, containerMesh);
   tracker.shadowCastersSecondary.push(rockMesh);
   tracker.root.add(
     concreteMesh,
     steelMesh,
+    containerMesh,
     rockMesh,
     glassMesh,
     markingMesh,
