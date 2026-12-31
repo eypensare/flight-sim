@@ -1065,7 +1065,7 @@ export function createAtmosphericFogNode(
 // Shared Cached PBR Texture Set Loader (WebGPU + WebGL 2)
 // ============================================================================
 
-export type PbrTextureSetId = 'concrete' | 'asphalt' | 'desert' | 'container';
+export type PbrTextureSetId = 'concrete' | 'asphalt' | 'desert' | 'container' | 'industrial_metal';
 
 export interface PbrTextureSet {
   id: PbrTextureSetId;
@@ -1139,6 +1139,21 @@ export function getPbrTextureSet(id: PbrTextureSetId): PbrTextureSet {
   };
   pbrTextureCache.set(id, set);
   return set;
+}
+
+/**
+ * Updates anisotropy on every cached shared PBR texture (clamped to 1..8).
+ */
+export function applyPbrCacheAnisotropy(maxAniso: number): void {
+  const target = Math.max(1, Math.min(8, Math.floor(maxAniso)));
+  for (const set of pbrTextureCache.values()) {
+    for (const tex of [set.albedo, set.normal, set.roughness]) {
+      if (tex.anisotropy !== target) {
+        tex.anisotropy = target;
+        tex.needsUpdate = true;
+      }
+    }
+  }
 }
 
 // ============================================================================
@@ -1413,7 +1428,7 @@ export function createMultiScaleGroundMaterial(
     if (map && preserveMapUv) {
       // Runway / painted-overlay mode: preserve markings/stripes while injecting crisp PBR grain
       const mapCol = texture(map, uv()).rgb;
-      const pbrRef = archetype === 'runway_asphalt' ? float(0.21) : archetype === 'port_concrete' ? float(0.52) : float(0.66);
+      const pbrRef = archetype === 'runway_asphalt' ? float(0.39) : archetype === 'port_concrete' ? float(0.28) : float(0.66);
       const pbrLuma = dot(pbrAlb, LUMA_WEIGHTS);
       const detailMod = clamp(pbrLuma.div(pbrRef), float(0.62), float(1.42));
       const modulated = mapCol.mul(mix(float(1.0), detailMod, pbr.uAlbedoReady.mul(0.75)));
@@ -1580,6 +1595,97 @@ export function createPbrContainerMaterial(
     const triRgh = rx.mul(w.x).add(ry.mul(w.y)).add(rz.mul(w.z));
     const mapped = mix(float(0.38), float(0.86), triRgh);
     return clamp(mix(float(baseRoughness), mapped, pbr.uRoughnessReady), float(0.32), float(0.92));
+  })();
+
+  return material;
+}
+
+// ============================================================================
+// TSL Triplanar PBR Rusty Industrial Steel Material (WebGPU + WebGL 2)
+// ============================================================================
+
+export interface IndustrialMetalMaterialOptions {
+  baseColor?: THREE.ColorRepresentation;
+  tileSizeM?: number;
+  roughness?: number;
+  metalness?: number;
+  normalScale?: number;
+}
+
+/**
+ * Pure TSL world-space triplanar material backed by Poly Haven's CC0 `industrial_metal`
+ * PBR texture set. Ideal for quay walls, fuel farm bunds, pipe racks, and port steelwork.
+ */
+export function createIndustrialMetalMaterial(
+  options?: IndustrialMetalMaterialOptions
+): MeshStandardNodeMaterial {
+  const pbr = getPbrTextureSet('industrial_metal');
+  const tileSize = options?.tileSizeM ?? 4.0;
+  const invTile = 1.0 / Math.max(tileSize, 0.5);
+  const baseRoughness = options?.roughness ?? 0.62;
+  const normalScale = options?.normalScale ?? 1.05;
+  const uTint = uniform(new THREE.Color(options?.baseColor ?? 0xffffff));
+
+  const material = new MeshStandardNodeMaterial({
+    color: options?.baseColor ?? 0xffffff,
+    roughness: baseRoughness,
+    metalness: options?.metalness ?? 0.58,
+  });
+
+  const evalTriplanar = () => {
+    const wp = positionWorld;
+    const nW = normalize(normalWorldGeometry);
+    const absN = abs(nW);
+    const wPow = pow(absN, vec3(6.0));
+    const wSum = max(wPow.x.add(wPow.y).add(wPow.z), float(0.0001));
+    const w = wPow.div(wSum);
+
+    const uvX = vec2(wp.z.mul(invTile), wp.y.mul(invTile));
+    const uvY = vec2(wp.x.mul(invTile), wp.z.mul(invTile));
+    const uvZ = vec2(wp.x.mul(invTile), wp.y.mul(invTile));
+
+    const camDist = length(cameraPosition.sub(wp));
+    const normFade = float(1.0).sub(smoothstep(140.0, 900.0, camDist).mul(0.85));
+
+    return { nW, w, uvX, uvY, uvZ, normFade };
+  };
+
+  material.colorNode = Fn(() => {
+    const { w, uvX, uvY, uvZ } = evalTriplanar();
+    const cx = texture(pbr.albedo, uvX).rgb;
+    const cy = texture(pbr.albedo, uvY).rgb;
+    const cz = texture(pbr.albedo, uvZ).rgb;
+    const triAlb = cx.mul(w.x).add(cy.mul(w.y)).add(cz.mul(w.z));
+    return uTint.rgb.mul(mix(vec3(1.0, 1.0, 1.0), triAlb, pbr.uAlbedoReady));
+  })();
+
+  material.normalNode = Fn(() => {
+    const { nW, w, uvX, uvY, uvZ, normFade } = evalTriplanar();
+    const tx = texture(pbr.normal, uvX).xyz.mul(2.0).sub(1.0);
+    const ty = texture(pbr.normal, uvY).xyz.mul(2.0).sub(1.0);
+    const tz = texture(pbr.normal, uvZ).xyz.mul(2.0).sub(1.0);
+
+    const signX = nW.x.greaterThanEqual(0.0).select(float(1.0), float(-1.0));
+    const signZ = nW.z.greaterThanEqual(0.0).select(float(1.0), float(-1.0));
+
+    const pX = vec3(float(0.0), tx.y, tx.x.mul(signX));
+    const pY = vec3(ty.x, float(0.0), ty.y.negate());
+    const pZ = vec3(tz.x.mul(signZ), tz.y, float(0.0));
+
+    const perturb = pX.mul(w.x).add(pY.mul(w.y)).add(pZ.mul(w.z));
+    const weight = pbr.uNormalReady.mul(normFade).mul(normalScale);
+    const worldNormal = normalize(nW.add(perturb.mul(weight)));
+    return normalize(transformNormalByViewMatrix(worldNormal, cameraViewMatrix));
+  })();
+
+  material.roughnessNode = Fn(() => {
+    const { w, uvX, uvY, uvZ } = evalTriplanar();
+    const rx = texture(pbr.roughness, uvX).r;
+    const ry = texture(pbr.roughness, uvY).r;
+    const rz = texture(pbr.roughness, uvZ).r;
+    const triRgh = rx.mul(w.x).add(ry.mul(w.y)).add(rz.mul(w.z));
+    const mapped = mix(float(0.36), float(0.92), triRgh);
+    return clamp(mix(float(baseRoughness), mapped, pbr.uRoughnessReady), float(0.30), float(0.94));
   })();
 
   return material;
