@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { MapBuildResult, MapTargetZone, MapVisualSettings } from './types';
+import { uniform } from 'three/tsl';
+import type { LightingPreset, MapBuildResult, MapTargetZone, MapVisualSettings } from './types';
 import {
   configureTexture,
   createCanvas,
@@ -9,6 +10,7 @@ import {
   createTileableNoise2D,
   createTracker,
   finalizeProceduralResult,
+  getNightEmissiveScale,
   populateInstancedMesh,
   type InstanceTransform,
 } from './CityBuilder';
@@ -19,6 +21,10 @@ import {
   placeHeroGlb,
   sampleFootprintElevation,
 } from './MapAssetHelper';
+import {
+  createMultiScaleGroundMaterial,
+  createNightEmissiveInstancedMaterial,
+} from './TacticalShaders';
 
 const MAP_SIZE = 4500;
 const BASE_URL = import.meta.env.BASE_URL;
@@ -522,12 +528,11 @@ export async function buildHakkariMountainsMap(
   const terrainMesh = new THREE.Mesh(
     terrainGeo,
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
+      createMultiScaleGroundMaterial({
+        archetype: 'alpine_rock',
         map: terrainTex.map,
-        bumpMap: terrainTex.bumpMap,
-        bumpScale: 1.4,
-        roughnessMap: terrainTex.roughnessMap,
-        roughness: 0.96,
+        baseRepeat: 32,
+        roughness: 0.95,
         metalness: 0.02,
         vertexColors: true,
       })
@@ -537,16 +542,15 @@ export async function buildHakkariMountainsMap(
   tracker.root.add(terrainMesh);
 
   // Seamless outer ground skirt (14 km × 14 km) extending cleanly into horizon fog
-  const skirtTex = tracker.trackTex(terrainTex.map.clone());
-  skirtTex.repeat.set(420, 420);
-  skirtTex.needsUpdate = true;
   const skirtMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(14000, 14000)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: skirtTex,
-        color: 0x676158,
-        roughness: 0.98,
+      createMultiScaleGroundMaterial({
+        archetype: 'alpine_rock',
+        map: terrainTex.map,
+        baseRepeat: 32,
+        baseColor: 0x676158,
+        roughness: 0.97,
         metalness: 0.01,
       })
     )
@@ -567,6 +571,10 @@ export async function buildHakkariMountainsMap(
     new THREE.MeshStandardMaterial({ color: 0x3b424b, roughness: 0.55, metalness: 0.55 })
   );
   const hdrLightMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  const uNightLightScale = uniform(getNightEmissiveScale(visual.lightingPreset));
+  const nightEmissiveMat = tracker.trackMat(
+    createNightEmissiveInstancedMaterial(uNightLightScale)
+  );
   const beaconPositions: THREE.Vector3[] = [];
   const staticLightItems: InstanceTransform[] = [];
   const markingItems: InstanceTransform[] = [];
@@ -618,9 +626,11 @@ export async function buildHakkariMountainsMap(
   const runwayMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(runwayW, runwayLen)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
+      createMultiScaleGroundMaterial({
+        archetype: 'runway_asphalt',
         map: runwayTex,
-        roughness: 0.85,
+        preserveMapUv: true,
+        roughness: 0.84,
         metalness: 0.08,
       })
     )
@@ -633,7 +643,13 @@ export async function buildHakkariMountainsMap(
   // Runway apron pad beside the strip
   const apronMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(54, 175)),
-    tracker.trackMat(new THREE.MeshStandardMaterial({ color: 0x5c5b56, roughness: 0.9 }))
+    tracker.trackMat(
+      createMultiScaleGroundMaterial({
+        archetype: 'port_concrete',
+        baseColor: 0x5c5b56,
+        roughness: 0.88,
+      })
+    )
   );
   apronMesh.rotation.x = -Math.PI / 2;
   apronMesh.position.set(RUNWAY_CENTER.x + 52, RUNWAY_CENTER.y + 0.11, RUNWAY_CENTER.z + 180);
@@ -642,8 +658,9 @@ export async function buildHakkariMountainsMap(
 
   const whiteMark = new THREE.Color(0xe6e4de);
   const yellowMark = new THREE.Color(0xdca834);
-  const amberLight = new THREE.Color(2.6, 1.55, 0.4);
-  const greenLight = new THREE.Color(0.35, 2.5, 0.85);
+  const amberLight = new THREE.Color(2.8, 1.6, 0.35);
+  const greenLight = new THREE.Color(0.35, 2.9, 0.9);
+  const redLight = new THREE.Color(3.1, 0.24, 0.16);
   const rY = RUNWAY_CENTER.y + 0.18;
   for (const tz of [RUNWAY_CENTER.z - runwayLen * 0.5 + 24, RUNWAY_CENTER.z + runwayLen * 0.5 - 24]) {
     for (let sx = -16; sx <= 16; sx += 4) {
@@ -673,28 +690,48 @@ export async function buildHakkariMountainsMap(
       { x: RUNWAY_CENTER.x + runwayW * 0.5 + 2.4, y: RUNWAY_CENTER.y + 0.65, z, sx: 0.7, sy: 0.7, sz: 0.7, color: col }
     );
   }
+  for (const tz of [RUNWAY_CENTER.z - runwayLen * 0.5, RUNWAY_CENTER.z + runwayLen * 0.5]) {
+    const dir = tz < RUNWAY_CENTER.z ? -1 : 1;
+    for (let sx = -16; sx <= 16; sx += 4) {
+      staticLightItems.push({ x: RUNWAY_CENTER.x + sx, y: RUNWAY_CENTER.y + 0.5, z: tz, sx: 0.7, sy: 0.55, sz: 0.7, color: greenLight });
+    }
+    for (let stepIdx = 1; stepIdx <= 4; stepIdx++) {
+      staticLightItems.push({ x: RUNWAY_CENTER.x, y: RUNWAY_CENTER.y + 0.58, z: tz + dir * stepIdx * 20, sx: 4.2, sy: 0.55, sz: 0.7, color: redLight });
+    }
+  }
 
   // Kalekol Helipad (FPV/SİHA spawn)
   const helipadTex = createHelipadTextures('#f59e0b');
   tracker.trackTex(helipadTex.map);
   tracker.trackTex(helipadTex.emissiveMap);
+  const getHelipadEmissive = (preset: LightingPreset) =>
+    preset === 'night' ? 2.05 : preset === 'sunset' ? 1.4 : preset === 'overcast' ? 0.45 : 0.22;
+  const helipadMat = tracker.trackMat(
+    new THREE.MeshStandardMaterial({
+      map: helipadTex.map,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: helipadTex.emissiveMap,
+      emissiveIntensity: getHelipadEmissive(visual.lightingPreset),
+      roughness: 0.6,
+      metalness: 0.15,
+    })
+  );
   const helipadMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(24, 24)),
-    tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: helipadTex.map,
-        emissive: new THREE.Color(0xffffff),
-        emissiveMap: helipadTex.emissiveMap,
-        emissiveIntensity: 1.35,
-        roughness: 0.6,
-        metalness: 0.15,
-      })
-    )
+    helipadMat
   );
   helipadMesh.rotation.x = -Math.PI / 2;
   helipadMesh.position.set(0, KALEKOL_CENTER.y + 0.14, 18);
   helipadMesh.receiveShadow = true;
   tracker.root.add(helipadMesh);
+  for (const offset of [-8, 0, 8]) {
+    staticLightItems.push(
+      { x: offset, y: KALEKOL_CENTER.y + 0.42, z: 6, sx: 0.6, sy: 0.5, sz: 0.6, color: greenLight },
+      { x: offset, y: KALEKOL_CENTER.y + 0.42, z: 30, sx: 0.6, sy: 0.5, sz: 0.6, color: greenLight },
+      { x: -12, y: KALEKOL_CENTER.y + 0.42, z: 18 + offset, sx: 0.6, sy: 0.5, sz: 0.6, color: greenLight },
+      { x: 12, y: KALEKOL_CENTER.y + 0.42, z: 18 + offset, sx: 0.6, sy: 0.5, sz: 0.6, color: greenLight }
+    );
+  }
   // Flat solid collider matching exact helipadMesh top (32.14m) so the 4.8cm-tall drone never sinks into the pad
   addBoxCollider(0, KALEKOL_CENTER.y + 0.04, 18, 24, 0.2, 24);
 
@@ -1010,7 +1047,7 @@ export async function buildHakkariMountainsMap(
     false,
     true
   );
-  const staticLightMesh = populateInstancedMesh(unitBoxGeo, hdrLightMat, staticLightItems, false, false);
+  const staticLightMesh = populateInstancedMesh(unitBoxGeo, nightEmissiveMat, staticLightItems, false, false);
   const beaconMesh = populateInstancedMesh(
     unitBoxGeo,
     hdrLightMat,
@@ -1051,7 +1088,9 @@ export async function buildHakkariMountainsMap(
     trimeshColliders: [terrainTrimesh],
     setVisualSettings: (opts: MapVisualSettings) => {
       baseResult.setVisualSettings(opts);
-      const cast = opts.shadowsEnabled && opts.lightingPreset !== 'overcast';
+      uNightLightScale.value = getNightEmissiveScale(opts.lightingPreset);
+      helipadMat.emissiveIntensity = getHelipadEmissive(opts.lightingPreset);
+      const cast = opts.shadowsEnabled;
       for (const m of heroMeshes) {
         m.castShadow = cast;
         m.receiveShadow = true;
