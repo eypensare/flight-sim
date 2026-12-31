@@ -1062,6 +1062,86 @@ export function createAtmosphericFogNode(
 }
 
 // ============================================================================
+// Shared Cached PBR Texture Set Loader (WebGPU + WebGL 2)
+// ============================================================================
+
+export type PbrTextureSetId = 'concrete' | 'asphalt' | 'desert' | 'container';
+
+export interface PbrTextureSet {
+  id: PbrTextureSetId;
+  albedo: THREE.Texture;
+  normal: THREE.Texture;
+  roughness: THREE.Texture;
+  uAlbedoReady: UniformNode<'float'>;
+  uNormalReady: UniformNode<'float'>;
+  uRoughnessReady: UniformNode<'float'>;
+}
+
+const pbrTextureCache = new Map<PbrTextureSetId, PbrTextureSet>();
+let sharedPbrLoader: THREE.TextureLoader | null = null;
+
+function configurePbrTexture(tex: THREE.Texture, isColor: boolean): THREE.Texture {
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Lazily loads and caches a seamless 1024x1024 PBR texture set from `public/textures/pbr/`.
+ * Do NOT pass these shared textures to per-map disposers so map switches reuse GPU allocations.
+ */
+export function getPbrTextureSet(id: PbrTextureSetId): PbrTextureSet {
+  const cached = pbrTextureCache.get(id);
+  if (cached) return cached;
+
+  if (!sharedPbrLoader) {
+    sharedPbrLoader = new THREE.TextureLoader();
+  }
+
+  const base = `${import.meta.env.BASE_URL}textures/pbr/${id}`;
+  const uAlbedoReady = uniform(0.0);
+  const uNormalReady = uniform(0.0);
+  const uRoughnessReady = uniform(0.0);
+
+  const albedo = configurePbrTexture(
+    sharedPbrLoader.load(`${base}_albedo.webp`, () => {
+      uAlbedoReady.value = 1.0;
+    }),
+    true
+  );
+  const normal = configurePbrTexture(
+    sharedPbrLoader.load(`${base}_normal.webp`, () => {
+      uNormalReady.value = 1.0;
+    }),
+    false
+  );
+  const roughness = configurePbrTexture(
+    sharedPbrLoader.load(`${base}_roughness.webp`, () => {
+      uRoughnessReady.value = 1.0;
+    }),
+    false
+  );
+
+  const set: PbrTextureSet = {
+    id,
+    albedo,
+    normal,
+    roughness,
+    uAlbedoReady,
+    uNormalReady,
+    uRoughnessReady,
+  };
+  pbrTextureCache.set(id, set);
+  return set;
+}
+
+// ============================================================================
 // TSL Multi-Scale Procedural Ground & Concrete Material (WebGPU + WebGL 2)
 // ============================================================================
 
@@ -1081,26 +1161,76 @@ export interface MultiScaleGroundOptions {
   metalness?: number;
   vertexColors?: boolean;
   preserveMapUv?: boolean;
+  pbrSet?: PbrTextureSetId;
+  pbrTileSizeM?: number;
+  pbrNormalScale?: number;
+  pbrAlbedoBlend?: number;
+  polygonOffset?: boolean;
+  polygonOffsetFactor?: number;
+  polygonOffsetUnits?: number;
+}
+
+function defaultPbrSetForArchetype(archetype: GroundArchetype): PbrTextureSetId {
+  switch (archetype) {
+    case 'port_concrete':
+      return 'concrete';
+    case 'runway_asphalt':
+      return 'asphalt';
+    case 'desert':
+    case 'arid_valley':
+    case 'alpine_rock':
+    default:
+      return 'desert';
+  }
 }
 
 export function createMultiScaleGroundMaterial(
   options: MultiScaleGroundOptions
 ): MeshStandardNodeMaterial {
   const { archetype, map, preserveMapUv = false, vertexColors = false } = options;
+  const pbrSetId = options.pbrSet ?? defaultPbrSetForArchetype(archetype);
+  const pbr = getPbrTextureSet(pbrSetId);
+
+  const pbrTileSize =
+    options.pbrTileSizeM ??
+    (archetype === 'port_concrete'
+      ? 14.0
+      : archetype === 'runway_asphalt'
+        ? 12.0
+        : archetype === 'alpine_rock'
+          ? 20.0
+          : 18.0);
+  const pbrNormalGain =
+    options.pbrNormalScale ??
+    (archetype === 'port_concrete'
+      ? 0.85
+      : archetype === 'runway_asphalt'
+        ? 0.72
+        : archetype === 'alpine_rock'
+          ? 1.05
+          : 0.92);
+  const pbrAlbedoBlend =
+    options.pbrAlbedoBlend ??
+    (archetype === 'alpine_rock'
+      ? 0.38
+      : archetype === 'arid_valley'
+        ? 0.62
+        : 0.85);
+
   const defaultColor =
     options.baseColor !== undefined
       ? options.baseColor
       : map
         ? 0xffffff
         : archetype === 'desert'
-          ? 0xc4a472
+          ? 0xd6ba8a
           : archetype === 'arid_valley'
-            ? 0x87775f
+            ? 0x9c8b70
             : archetype === 'alpine_rock'
               ? 0xbdb9b2
               : archetype === 'runway_asphalt'
-                ? 0x33363c
-                : 0x6f7378;
+                ? 0xffffff
+                : 0x8b9096;
   const baseRgh =
     options.roughness ??
     (archetype === 'desert' || archetype === 'arid_valley' || archetype === 'alpine_rock'
@@ -1118,12 +1248,19 @@ export function createMultiScaleGroundMaterial(
         : archetype === 'desert'
           ? 1.0 / 32.0
           : 1.0 / 42.0;
+  const pbrScale = 1.0 / Math.max(pbrTileSize, 1.0);
+  const isRectilinear = archetype === 'port_concrete' || archetype === 'runway_asphalt';
 
   const material = new MeshStandardNodeMaterial({
     color: defaultColor,
     roughness: baseRgh,
-    metalness: options.metalness ?? (archetype === 'port_concrete' ? 0.06 : archetype === 'runway_asphalt' ? 0.08 : 0.02),
+    metalness:
+      options.metalness ??
+      (archetype === 'port_concrete' ? 0.06 : archetype === 'runway_asphalt' ? 0.08 : 0.02),
     vertexColors,
+    polygonOffset: options.polygonOffset ?? false,
+    polygonOffsetFactor: options.polygonOffsetFactor ?? 0,
+    polygonOffsetUnits: options.polygonOffsetUnits ?? 0,
   });
 
   const evalDetail = () => {
@@ -1131,6 +1268,7 @@ export function createMultiScaleGroundMaterial(
     const camDist = length(cameraPosition.sub(positionWorld));
     const nearFade = float(1.0).sub(smoothstep(22.0, 240.0, camDist));
     const midFade = float(1.0).sub(smoothstep(140.0, 1100.0, camDist));
+    const pbrNormFade = float(1.0).sub(smoothstep(220.0, 1400.0, camDist).mul(0.82));
 
     // Macro domain-warped variation (breaks tiling across hundreds of meters)
     const m1 = oceanNoiseGrad(wp.mul(0.0085).add(vec2(3.1, -5.7)));
@@ -1142,59 +1280,77 @@ export function createMultiScaleGroundMaterial(
     const fNear = oceanNoiseGrad(wp.mul(1.75).add(vec2(-8.1, 21.6)));
     const fUltra = oceanNoiseGrad(wp.mul(2.65).add(vec2(29.4, -14.2)));
 
+    // Dual-scale PBR UV coordinates (rectilinear for concrete/runway, 37°-rotated for terrain)
+    const pbrUv0 = wp.mul(pbrScale);
+    const pbrUv1 = isRectilinear
+      ? archetype === 'port_concrete'
+        ? wp.mul(pbrScale / 3.1).add(vec2(0.41, 0.27))
+        : vec2(wp.x.mul(pbrScale / 2.3), wp.y.mul(pbrScale / 2.9)).add(vec2(0.33, 0.61))
+      : vec2(
+          wp.x.mul(0.7986).sub(wp.y.mul(0.6018)),
+          wp.x.mul(0.6018).add(wp.y.mul(0.7986))
+        )
+          .mul(pbrScale / 2.55)
+          .add(vec2(0.37, 0.71));
+    const blendMask = smoothstep(0.26, 0.74, macro);
+    const macroBlendWeight = isRectilinear ? blendMask.mul(0.42) : blendMask;
+
     // Wind streaks / strata / concrete wear patches
     let streakVal: Node<'float'>;
     let patchColorLow: Node<'vec3'>;
     let patchColorHigh: Node<'vec3'>;
-    let normalGain = 0.24;
+    let normalGain = 0.2;
     let rghMin = 0.84;
     let rghMax = 0.98;
-    let microWeight = 0.14;
+    let microWeight = 0.1;
 
     if (archetype === 'desert') {
-      const rippleUv = vec2(wp.x.mul(0.065).add(wp.y.mul(0.022)).add(m1.x.mul(3.4)), wp.y.mul(0.04));
+      const rippleUv = vec2(
+        wp.x.mul(0.065).add(wp.y.mul(0.022)).add(m1.x.mul(3.4)),
+        wp.y.mul(0.04)
+      );
       streakVal = sin(rippleUv.x.mul(6.28318)).mul(0.5).add(0.5);
-      patchColorLow = vec3(0.68, 0.59, 0.48);
-      patchColorHigh = vec3(1.22, 1.15, 1.04);
-      normalGain = 0.32;
-      rghMin = 0.86;
+      patchColorLow = vec3(0.78, 0.72, 0.64);
+      patchColorHigh = vec3(1.16, 1.11, 1.03);
+      normalGain = 0.22;
+      rghMin = 0.84;
       rghMax = 0.98;
-      microWeight = 0.2;
+      microWeight = 0.12;
     } else if (archetype === 'arid_valley') {
       const strataUv = positionWorld.y.mul(0.22).add(m1.x.mul(3.2));
       streakVal = sin(strataUv).mul(0.5).add(0.5);
-      patchColorLow = vec3(0.76, 0.72, 0.66);
-      patchColorHigh = vec3(1.15, 1.09, 0.98);
-      normalGain = 0.28;
-      rghMin = 0.86;
+      patchColorLow = vec3(0.78, 0.75, 0.70);
+      patchColorHigh = vec3(1.14, 1.09, 1.0);
+      normalGain = 0.22;
+      rghMin = 0.84;
       rghMax = 0.98;
-      microWeight = 0.18;
+      microWeight = 0.11;
     } else if (archetype === 'alpine_rock') {
       const strataUv = positionWorld.y.mul(0.18).add(m2.x.mul(2.8));
       streakVal = sin(strataUv).mul(0.5).add(0.5);
-      patchColorLow = vec3(0.74, 0.73, 0.71);
-      patchColorHigh = vec3(1.14, 1.12, 1.08);
-      normalGain = 0.34;
-      rghMin = 0.84;
+      patchColorLow = vec3(0.78, 0.77, 0.75);
+      patchColorHigh = vec3(1.12, 1.11, 1.08);
+      normalGain = 0.26;
+      rghMin = 0.82;
       rghMax = 0.98;
-      microWeight = 0.18;
+      microWeight = 0.12;
     } else if (archetype === 'runway_asphalt') {
       streakVal = oceanValueNoise(vec2(wp.x.mul(0.09), wp.y.mul(0.014)).add(vec2(4.2, -1.7)));
-      patchColorLow = vec3(0.76, 0.77, 0.79);
-      patchColorHigh = vec3(1.18, 1.16, 1.14);
-      normalGain = 0.20;
-      rghMin = 0.66;
-      rghMax = 0.90;
-      microWeight = 0.16;
-    } else {
-      // port_concrete: weathered damp/oily patches + salt efflorescence + crisp aggregate
-      streakVal = oceanValueNoise(wp.mul(0.055).add(vec2(11.3, -6.4)));
-      patchColorLow = vec3(0.66, 0.68, 0.71);
-      patchColorHigh = vec3(1.24, 1.22, 1.18);
-      normalGain = 0.28;
-      rghMin = 0.58;
+      patchColorLow = vec3(0.84, 0.85, 0.86);
+      patchColorHigh = vec3(1.14, 1.13, 1.11);
+      normalGain = 0.12;
+      rghMin = 0.54;
       rghMax = 0.92;
-      microWeight = 0.21;
+      microWeight = 0.09;
+    } else {
+      // port_concrete: weathered damp/oily patches + salt efflorescence + crisp slab joints
+      streakVal = oceanValueNoise(wp.mul(0.055).add(vec2(11.3, -6.4)));
+      patchColorLow = vec3(0.76, 0.78, 0.80);
+      patchColorHigh = vec3(1.18, 1.16, 1.14);
+      normalGain = 0.14;
+      rghMin = 0.50;
+      rghMax = 0.94;
+      microWeight = 0.10;
     }
 
     const grainFine = fNear.x.mul(0.6).add(fUltra.x.mul(0.4)).sub(0.5).mul(nearFade);
@@ -1202,20 +1358,24 @@ export function createMultiScaleGroundMaterial(
 
     const slopeX = m2.y
       .mul(0.18)
-      .add(fMid.y.mul(0.45).mul(midFade))
-      .add(fNear.y.mul(0.65).mul(nearFade))
-      .add(fUltra.y.mul(0.32).mul(nearFade))
+      .add(fMid.y.mul(0.4).mul(midFade))
+      .add(fNear.y.mul(0.52).mul(nearFade))
+      .add(fUltra.y.mul(0.24).mul(nearFade))
       .mul(normalGain);
     const slopeZ = m2.z
       .mul(0.18)
-      .add(fMid.z.mul(0.45).mul(midFade))
-      .add(fNear.z.mul(0.65).mul(nearFade))
-      .add(fUltra.z.mul(0.32).mul(nearFade))
+      .add(fMid.z.mul(0.4).mul(midFade))
+      .add(fNear.z.mul(0.52).mul(nearFade))
+      .add(fUltra.z.mul(0.24).mul(nearFade))
       .mul(normalGain);
 
     return {
       wp,
       macro,
+      pbrUv0,
+      pbrUv1,
+      macroBlendWeight,
+      pbrNormFade,
       streakVal,
       patchColorLow,
       patchColorHigh,
@@ -1234,6 +1394,9 @@ export function createMultiScaleGroundMaterial(
     const {
       wp,
       macro,
+      pbrUv0,
+      pbrUv1,
+      macroBlendWeight,
       streakVal,
       patchColorLow,
       patchColorHigh,
@@ -1242,23 +1405,36 @@ export function createMultiScaleGroundMaterial(
       microWeight,
     } = evalDetail();
 
+    const p0 = texture(pbr.albedo, pbrUv0).rgb;
+    const p1 = texture(pbr.albedo, pbrUv1).rgb;
+    const pbrAlb = mix(p0, p1, macroBlendWeight);
+
     const baseSample = vec3(1.0, 1.0, 1.0).toVar();
-    if (map) {
-      if (preserveMapUv) {
-        baseSample.assign(texture(map, uv()).rgb);
-      } else {
-        // Dual-angle hash-offset stochastic-style texture blend completely kills tiling repeats
-        const uv0 = wp.mul(uvScaleBase);
-        const rotUv = vec2(
-          wp.x.mul(0.7986).sub(wp.y.mul(0.6018)),
-          wp.x.mul(0.6018).add(wp.y.mul(0.7986))
-        )
-          .mul(uvScaleBase * 0.39)
-          .add(vec2(0.37, 0.71));
-        const t0 = texture(map, uv0).rgb;
-        const t1 = texture(map, rotUv).rgb;
-        baseSample.assign(mix(t0, t1, smoothstep(0.28, 0.72, macro)));
-      }
+    if (map && preserveMapUv) {
+      // Runway / painted-overlay mode: preserve markings/stripes while injecting crisp PBR grain
+      const mapCol = texture(map, uv()).rgb;
+      const pbrRef = archetype === 'runway_asphalt' ? float(0.21) : archetype === 'port_concrete' ? float(0.52) : float(0.66);
+      const pbrLuma = dot(pbrAlb, LUMA_WEIGHTS);
+      const detailMod = clamp(pbrLuma.div(pbrRef), float(0.62), float(1.42));
+      const modulated = mapCol.mul(mix(float(1.0), detailMod, pbr.uAlbedoReady.mul(0.75)));
+      baseSample.assign(modulated);
+    } else if (map) {
+      // Optional legacy canvas map blended softly with dual-scale PBR albedo
+      const uv0 = wp.mul(uvScaleBase);
+      const rotUv = vec2(
+        wp.x.mul(0.7986).sub(wp.y.mul(0.6018)),
+        wp.x.mul(0.6018).add(wp.y.mul(0.7986))
+      )
+        .mul(uvScaleBase * 0.39)
+        .add(vec2(0.37, 0.71));
+      const legacySample = mix(
+        texture(map, uv0).rgb,
+        texture(map, rotUv).rgb,
+        smoothstep(0.28, 0.72, macro)
+      );
+      baseSample.assign(mix(legacySample, pbrAlb, pbr.uAlbedoReady.mul(pbrAlbedoBlend)));
+    } else {
+      baseSample.assign(mix(vec3(1.0, 1.0, 1.0), pbrAlb, pbr.uAlbedoReady.mul(pbrAlbedoBlend)));
     }
 
     const patchTint = mix(
@@ -1273,15 +1449,137 @@ export function createMultiScaleGroundMaterial(
   })();
 
   material.normalNode = Fn(() => {
-    const { slopeX, slopeZ } = evalDetail();
-    const nW = normalize(normalWorldGeometry.add(vec3(slopeX.negate(), float(0.0), slopeZ.negate())));
+    const { pbrUv0, pbrUv1, macroBlendWeight, pbrNormFade, slopeX, slopeZ } = evalDetail();
+
+    // Sample dual-scale OpenGL tangent-space normal maps
+    const tn0 = texture(pbr.normal, pbrUv0).xyz.mul(2.0).sub(1.0);
+    const tn1Raw = texture(pbr.normal, pbrUv1).xyz.mul(2.0).sub(1.0);
+    // Rotate secondary normal XY back by -37° for terrain so lighting direction stays physically consistent
+    const tn1XY = isRectilinear
+      ? tn1Raw.xy
+      : vec2(
+          tn1Raw.x.mul(0.7986).add(tn1Raw.y.mul(0.6018)),
+          tn1Raw.x.mul(-0.6018).add(tn1Raw.y.mul(0.7986))
+        );
+    const nxy = mix(tn0.xy, tn1XY, macroBlendWeight);
+    // Only apply XZ-projected PBR normal to predominantly upward-facing surfaces (keeps pier sidewalls clean)
+    const upMask = smoothstep(0.25, 0.75, abs(normalWorldGeometry.y));
+    const nWeight = pbr.uNormalReady.mul(pbrNormFade).mul(upMask).mul(pbrNormalGain);
+
+    const totalSlopeX = slopeX.add(nxy.x.mul(nWeight));
+    const totalSlopeZ = slopeZ.sub(nxy.y.mul(nWeight));
+    const nW = normalize(
+      normalWorldGeometry.add(vec3(totalSlopeX.negate(), float(0.0), totalSlopeZ.negate()))
+    );
     return normalize(transformNormalByViewMatrix(nW, cameraViewMatrix));
   })();
 
   material.roughnessNode = Fn(() => {
-    const { macro, m2Val, grainFine, rghMin, rghMax } = evalDetail();
-    const base = mix(float(rghMin), float(rghMax), clamp(macro.mul(0.6).add(m2Val.mul(0.4)), float(0.0), float(1.0)));
-    return clamp(base.add(grainFine.mul(0.1)), float(rghMin), float(rghMax));
+    const { pbrUv0, pbrUv1, macroBlendWeight, macro, m2Val, grainFine, rghMin, rghMax } =
+      evalDetail();
+    const procRgh = mix(
+      float(rghMin),
+      float(rghMax),
+      clamp(macro.mul(0.6).add(m2Val.mul(0.4)), float(0.0), float(1.0))
+    ).add(grainFine.mul(0.08));
+    const pbrRgh = mix(
+      texture(pbr.roughness, pbrUv0).r,
+      texture(pbr.roughness, pbrUv1).r,
+      macroBlendWeight
+    );
+    const blended = mix(procRgh, mix(float(rghMin), float(rghMax), pbrRgh), pbr.uRoughnessReady.mul(0.88));
+    return clamp(blended, float(rghMin), float(rghMax));
+  })();
+
+  return material;
+}
+
+// ============================================================================
+// TSL Triplanar PBR Corrugated Shipping Container Material (WebGPU + WebGL 2)
+// ============================================================================
+
+export interface PbrContainerMaterialOptions {
+  tileSizeM?: number;
+  roughness?: number;
+  metalness?: number;
+  normalScale?: number;
+}
+
+/**
+ * Pure TSL world-space triplanar corrugated steel material for shipping containers.
+ * Keeps vertical trapezoidal ribs crisp and unstretched across boxes/GLBs of any size
+ * while preserving per-instance `instanceColor` tinting.
+ */
+export function createPbrContainerMaterial(
+  options?: PbrContainerMaterialOptions
+): MeshStandardNodeMaterial {
+  const pbr = getPbrTextureSet('container');
+  const tileSize = options?.tileSizeM ?? 2.8;
+  const invTile = 1.0 / Math.max(tileSize, 0.5);
+  const baseRoughness = options?.roughness ?? 0.58;
+  const normalScale = options?.normalScale ?? 1.15;
+
+  const material = new MeshStandardNodeMaterial({
+    color: 0xffffff,
+    roughness: baseRoughness,
+    metalness: options?.metalness ?? 0.42,
+  });
+
+  const evalTriplanar = () => {
+    const wp = positionWorld;
+    const nW = normalize(normalWorldGeometry);
+    const absN = abs(nW);
+    const wPow = pow(absN, vec3(6.0));
+    const wSum = max(wPow.x.add(wPow.y).add(wPow.z), float(0.0001));
+    const w = wPow.div(wSum);
+
+    // Strictly vertical ribs along Y on X-facing & Z-facing walls, flat aligned UVs on roof
+    const uvX = vec2(wp.z.mul(invTile), wp.y.mul(invTile));
+    const uvY = vec2(wp.x.mul(invTile), wp.z.mul(invTile));
+    const uvZ = vec2(wp.x.mul(invTile), wp.y.mul(invTile));
+
+    const camDist = length(cameraPosition.sub(wp));
+    const normFade = float(1.0).sub(smoothstep(120.0, 750.0, camDist).mul(0.85));
+
+    return { nW, w, uvX, uvY, uvZ, normFade };
+  };
+
+  material.colorNode = Fn(() => {
+    const { w, uvX, uvY, uvZ } = evalTriplanar();
+    const cx = texture(pbr.albedo, uvX).rgb;
+    const cy = texture(pbr.albedo, uvY).rgb;
+    const cz = texture(pbr.albedo, uvZ).rgb;
+    const triAlb = cx.mul(w.x).add(cy.mul(w.y)).add(cz.mul(w.z));
+    return mix(vec3(1.0, 1.0, 1.0), triAlb, pbr.uAlbedoReady);
+  })();
+
+  material.normalNode = Fn(() => {
+    const { nW, w, uvX, uvY, uvZ, normFade } = evalTriplanar();
+    const tx = texture(pbr.normal, uvX).xyz.mul(2.0).sub(1.0);
+    const ty = texture(pbr.normal, uvY).xyz.mul(2.0).sub(1.0);
+    const tz = texture(pbr.normal, uvZ).xyz.mul(2.0).sub(1.0);
+
+    const signX = nW.x.greaterThanEqual(0.0).select(float(1.0), float(-1.0));
+    const signZ = nW.z.greaterThanEqual(0.0).select(float(1.0), float(-1.0));
+
+    const pX = vec3(float(0.0), tx.y, tx.x.mul(signX));
+    const pY = vec3(ty.x, float(0.0), ty.y.negate());
+    const pZ = vec3(tz.x.mul(signZ), tz.y, float(0.0));
+
+    const perturb = pX.mul(w.x).add(pY.mul(w.y)).add(pZ.mul(w.z));
+    const weight = pbr.uNormalReady.mul(normFade).mul(normalScale);
+    const worldNormal = normalize(nW.add(perturb.mul(weight)));
+    return normalize(transformNormalByViewMatrix(worldNormal, cameraViewMatrix));
+  })();
+
+  material.roughnessNode = Fn(() => {
+    const { w, uvX, uvY, uvZ } = evalTriplanar();
+    const rx = texture(pbr.roughness, uvX).r;
+    const ry = texture(pbr.roughness, uvY).r;
+    const rz = texture(pbr.roughness, uvZ).r;
+    const triRgh = rx.mul(w.x).add(ry.mul(w.y)).add(rz.mul(w.z));
+    const mapped = mix(float(0.38), float(0.86), triRgh);
+    return clamp(mix(float(baseRoughness), mapped, pbr.uRoughnessReady), float(0.32), float(0.92));
   })();
 
   return material;
