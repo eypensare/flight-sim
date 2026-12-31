@@ -38,6 +38,7 @@ import {
   createNightLightPoolMaterial,
   createOceanNodeMaterial,
   createOceanUniformSet,
+  createPbrContainerMaterial,
   updateOceanUniformSet,
 } from './TacticalShaders';
 
@@ -311,26 +312,6 @@ function buildNavalShoreFoamMask() {
   })();
 }
 
-function createDockConcreteTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const rng = createRng(55213);
-  const [canvas, ctx] = createCanvas(size, size);
-  ctx.fillStyle = '#6c7075';
-  ctx.fillRect(0, 0, size, size);
-  ctx.strokeStyle = '#53565b';
-  ctx.lineWidth = 2;
-  for (let i = 0; i < size; i += 64) {
-    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, size); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(size, i); ctx.stroke();
-  }
-  for (let i = 0; i < 4000; i++) {
-    const v = 90 + Math.floor(rng() * 38);
-    ctx.fillStyle = `rgb(${v},${v + 1},${v + 2})`;
-    ctx.fillRect(rng() * size, rng() * size, 2, 2);
-  }
-  return configureTexture(canvas, 18, 22, true);
-}
-
 function createRunwayTexture(): THREE.CanvasTexture {
   const size = 256;
   const rng = createRng(88211);
@@ -470,14 +451,14 @@ export async function buildNavalPortMap(
   // Full 4500m × 4500m sea floor slab collider (extends beyond PhysicsWorld's ±1600m default slab)
   addBoxCollider(0, -0.6, 0, MAP_SIZE, 1.2, MAP_SIZE);
 
-  // Shared materials (dual-scale TSL concrete & alpine rock)
+  // Shared materials (dual-scale TSL concrete, alpine rock & triplanar corrugated container)
   const unitBoxGeo = tracker.trackGeo(new THREE.BoxGeometry(1, 1, 1));
-  const dockTex = tracker.trackTex(createDockConcreteTexture());
   const dockMat = tracker.trackMat(
     createMultiScaleGroundMaterial({
       archetype: 'port_concrete',
-      map: dockTex,
-      baseRepeat: 12,
+      pbrSet: 'concrete',
+      pbrTileSizeM: 14,
+      baseColor: 0x8b9096,
       roughness: 0.84,
       metalness: 0.06,
     })
@@ -500,6 +481,7 @@ export async function buildNavalPortMap(
   const islandMat = tracker.trackMat(
     createMultiScaleGroundMaterial({
       archetype: 'alpine_rock',
+      pbrSet: 'desert',
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.02,
@@ -550,10 +532,15 @@ export async function buildNavalPortMap(
     tracker.trackMat(
       createMultiScaleGroundMaterial({
         archetype: 'runway_asphalt',
+        pbrSet: 'asphalt',
         map: runwayTex,
         preserveMapUv: true,
+        pbrTileSizeM: 12,
         roughness: 0.82,
         metalness: 0.08,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       })
     )
   );
@@ -1039,19 +1026,20 @@ export async function buildNavalPortMap(
     }
   }
 
+  const pbrContainerMat = tracker.trackMat(
+    createPbrContainerMaterial({ tileSizeM: 2.8, metalness: 0.42, normalScale: 1.15 })
+  );
   if (containerGlb) {
-    const meshes = createInstancedMeshesFromGlb(containerGlb, containerItems, visual.shadowsEnabled, true, true, glbPool);
+    const meshes = createInstancedMeshesFromGlb(containerGlb, containerItems, visual.shadowsEnabled, true, false, glbPool);
     for (const m of meshes) {
+      m.material = pbrContainerMat;
       dynamicInstancedMeshes.push(m);
       tracker.root.add(m);
     }
   } else {
-    const fallbackContMat = tracker.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.32 })
-    );
     const m = populateInstancedMesh(
       unitBoxGeo,
-      fallbackContMat,
+      pbrContainerMat,
       containerItems.map((it) => {
         const rot90 = Math.abs(Math.sin(it.ry ?? 0)) > 0.5;
         return {
