@@ -530,8 +530,10 @@ export async function buildHakkariMountainsMap(
     tracker.trackMat(
       createMultiScaleGroundMaterial({
         archetype: 'alpine_rock',
-        map: terrainTex.map,
-        baseRepeat: 32,
+        pbrSet: 'desert',
+        pbrTileSizeM: 20,
+        pbrAlbedoBlend: 0.36,
+        pbrNormalScale: 1.15,
         roughness: 0.95,
         metalness: 0.02,
         vertexColors: true,
@@ -547,8 +549,10 @@ export async function buildHakkariMountainsMap(
     tracker.trackMat(
       createMultiScaleGroundMaterial({
         archetype: 'alpine_rock',
-        map: terrainTex.map,
-        baseRepeat: 32,
+        pbrSet: 'desert',
+        pbrTileSizeM: 24,
+        pbrAlbedoBlend: 0.36,
+        pbrNormalScale: 1.0,
         baseColor: 0x676158,
         roughness: 0.97,
         metalness: 0.01,
@@ -595,6 +599,9 @@ export async function buildHakkariMountainsMap(
         map: roadTex,
         roughness: 0.92,
         metalness: 0.04,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       })
     )
   );
@@ -614,7 +621,15 @@ export async function buildHakkariMountainsMap(
   }
   const spurRoadMesh = new THREE.Mesh(
     tracker.trackGeo(buildTerrainRibbon(spurPts, 10, 0.26)),
-    tracker.trackMat(new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.92 }))
+    tracker.trackMat(
+      new THREE.MeshStandardMaterial({
+        map: roadTex,
+        roughness: 0.92,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    )
   );
   spurRoadMesh.receiveShadow = true;
   tracker.root.add(spurRoadMesh);
@@ -628,10 +643,15 @@ export async function buildHakkariMountainsMap(
     tracker.trackMat(
       createMultiScaleGroundMaterial({
         archetype: 'runway_asphalt',
+        pbrSet: 'asphalt',
         map: runwayTex,
         preserveMapUv: true,
+        pbrTileSizeM: 12,
         roughness: 0.84,
         metalness: 0.08,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       })
     )
   );
@@ -646,8 +666,13 @@ export async function buildHakkariMountainsMap(
     tracker.trackMat(
       createMultiScaleGroundMaterial({
         archetype: 'port_concrete',
-        baseColor: 0x5c5b56,
+        pbrSet: 'concrete',
+        pbrTileSizeM: 14,
+        baseColor: 0x7c7a74,
         roughness: 0.88,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
       })
     )
   );
