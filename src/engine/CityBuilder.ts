@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { MeshBasicNodeMaterial, type Node } from 'three/webgpu';
 import {
   Fn,
   If,
@@ -288,13 +288,13 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
   }
 }
 
-const skyHash21 = Fn(([pIn]: [ReturnType<typeof vec2>]) => {
+const skyHash21 = Fn(([pIn]: [Node<'vec2'>]) => {
   const p = fract(pIn.mul(vec2(234.34, 435.345))).toVar();
   p.addAssign(dot(p, p.add(34.23)));
   return fract(p.x.mul(p.y));
 });
 
-const skyNoise = Fn(([p]: [ReturnType<typeof vec2>]) => {
+const skyNoise = Fn(([p]: [Node<'vec2'>]) => {
   const i = floor(p);
   const f0 = fract(p);
   const f = f0.mul(f0).mul(vec2(3.0, 3.0).sub(f0.mul(2.0)));
@@ -305,7 +305,7 @@ const skyNoise = Fn(([p]: [ReturnType<typeof vec2>]) => {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 });
 
-const skyHgPhase = Fn(([cosTheta, g]: [ReturnType<typeof float>, ReturnType<typeof float>]) => {
+const skyHgPhase = Fn(([cosTheta, g]: [Node<'float'>, Node<'float'>]) => {
   const g2 = g.mul(g);
   const base = max(float(1.0).add(g2).sub(g.mul(2.0).mul(cosTheta)), float(0.0001));
   const denom = max(float(0.025), pow(base, float(1.5)));
@@ -314,12 +314,12 @@ const skyHgPhase = Fn(([cosTheta, g]: [ReturnType<typeof float>, ReturnType<type
 
 const skyStarLayer = Fn(
   ([starUv, scale, thresh, minR, maxR, t]: [
-    ReturnType<typeof vec2>,
-    ReturnType<typeof float>,
-    ReturnType<typeof float>,
-    ReturnType<typeof float>,
-    ReturnType<typeof float>,
-    ReturnType<typeof float>,
+    Node<'vec2'>,
+    Node<'float'>,
+    Node<'float'>,
+    Node<'float'>,
+    Node<'float'>,
+    Node<'float'>,
   ]) => {
     const gv = starUv.mul(scale);
     const cell = floor(gv);
