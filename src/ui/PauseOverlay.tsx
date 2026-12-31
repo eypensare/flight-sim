@@ -151,6 +151,7 @@ export function PauseOverlay({
           droneModelError={droneModelError}
           onUploadDroneModel={onUploadDroneModel}
           onResetDroneModel={onResetDroneModel}
+          rendererBackend={telemetry.rendererBackend ?? null}
         />
       </div>
     );
