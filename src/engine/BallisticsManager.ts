@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { SpriteNodeMaterial } from 'three/webgpu';
+import { SpriteNodeMaterial, type Node } from 'three/webgpu';
 import {
   Fn,
   color,
-  dot,
+  dot as tslDot,
   float,
   instancedBufferAttribute,
   smoothstep,
@@ -476,9 +476,9 @@ export class BallisticsManager {
       });
     }
 
-    const radialParticleAlpha = Fn(([alphaIn]: [ReturnType<typeof instancedBufferAttribute>]) => {
+    const radialParticleAlpha = Fn(([alphaIn]: [Node<'float'>]) => {
       const c = uv().sub(vec2(0.5, 0.5));
-      const d = dot(c, c);
+      const d = tslDot(c, c);
       const soft = float(1.0).sub(smoothstep(0.02, 0.25, d));
       return soft.mul(alphaIn);
     });
@@ -493,9 +493,9 @@ export class BallisticsManager {
       blending: THREE.NormalBlending,
     });
     this.smokeMat.positionNode = instancedBufferAttribute(this.smokePosAttr);
-    this.smokeMat.scaleNode = instancedBufferAttribute(this.smokeSizeAttr).mul(0.85);
+    this.smokeMat.scaleNode = float(instancedBufferAttribute(this.smokeSizeAttr)).mul(0.85);
     this.smokeMat.colorNode = color(0xe4e4e7);
-    this.smokeMat.opacityNode = radialParticleAlpha(instancedBufferAttribute(this.smokeAlphaAttr));
+    this.smokeMat.opacityNode = radialParticleAlpha(float(instancedBufferAttribute(this.smokeAlphaAttr)));
     this.smokePoints = new THREE.Sprite(this.smokeMat);
     this.smokePoints.count = FLARE_SMOKE_COUNT;
     this.smokePoints.frustumCulled = false;
@@ -511,9 +511,9 @@ export class BallisticsManager {
       blending: THREE.AdditiveBlending,
     });
     this.sparkMat.positionNode = instancedBufferAttribute(this.sparkPosAttr);
-    this.sparkMat.scaleNode = instancedBufferAttribute(this.sparkSizeAttr).mul(0.65);
+    this.sparkMat.scaleNode = float(instancedBufferAttribute(this.sparkSizeAttr)).mul(0.65);
     this.sparkMat.colorNode = color(0xffcf70);
-    this.sparkMat.opacityNode = radialParticleAlpha(instancedBufferAttribute(this.sparkAlphaAttr));
+    this.sparkMat.opacityNode = radialParticleAlpha(float(instancedBufferAttribute(this.sparkAlphaAttr)));
     this.sparkPoints = new THREE.Sprite(this.sparkMat);
     this.sparkPoints.count = FLARE_SPARK_COUNT;
     this.sparkPoints.frustumCulled = false;
