@@ -750,7 +750,7 @@ export function createOceanNodeMaterial(params: {
     const sunDir = normalize(uniforms.uSunDir);
     const sunAbove = smoothstep(-0.02, 0.08, sunDir.y);
     const backlit = pow(clamp(dot(viewDirW, sunDir.negate()), float(0.0), float(1.0)), float(3.0));
-    const sss = vec3(uBaseColor)
+    const sss = uBaseColor.rgb
       .add(vec3(0.04, 0.14, 0.15))
       .mul(backlit)
       .mul(smoothstep(0.48, 0.92, waveH))
