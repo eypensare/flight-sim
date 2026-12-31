@@ -1324,7 +1324,9 @@ export class FpvEngine {
           const tex = matRecord[key];
           if (tex instanceof THREE.Texture && tex.anisotropy < maxAniso) {
             tex.anisotropy = maxAniso;
-            tex.needsUpdate = true;
+            if (tex.image != null) {
+              tex.needsUpdate = true;
+            }
           }
         }
       }
