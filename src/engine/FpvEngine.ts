@@ -696,7 +696,7 @@ export class FpvEngine {
         const isNodeMat = Boolean((mat as { isNodeMaterial?: boolean }).isNodeMaterial);
         let nodeMat: MeshStandardNodeMaterial | MeshPhysicalNodeMaterial;
         if (isNodeMat) {
-          nodeMat = mat as MeshStandardNodeMaterial | MeshPhysicalNodeMaterial;
+          nodeMat = mat as unknown as MeshStandardNodeMaterial | MeshPhysicalNodeMaterial;
         } else if (mat instanceof THREE.MeshPhysicalMaterial) {
           nodeMat = new MeshPhysicalNodeMaterial().copy(mat);
         } else {
