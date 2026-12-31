@@ -202,12 +202,12 @@ function getHeightFogParams(preset: LightingPreset, fogSlider: number): Atmosphe
         sunColor,
         sunDir: p.sunDir.clone(),
         density,
-        startDist: 140,
-        heightFalloff: 0.0072,
-        heightWeight: 0.76,
-        mistHeight: 24,
-        mistStrength: 0.22,
-        maxOpacity: 0.76,
+        startDist: 95,
+        heightFalloff: 0.0068,
+        heightWeight: 0.72,
+        mistHeight: 28,
+        mistStrength: 0.28,
+        maxOpacity: 0.92,
         sunScatter: 0.28,
       };
     case 'sunset':
@@ -216,12 +216,12 @@ function getHeightFogParams(preset: LightingPreset, fogSlider: number): Atmosphe
         sunColor,
         sunDir: p.sunDir.clone(),
         density,
-        startDist: 120,
-        heightFalloff: 0.0062,
-        heightWeight: 0.7,
-        mistHeight: 22,
-        mistStrength: 0.2,
-        maxOpacity: 0.86,
+        startDist: 75,
+        heightFalloff: 0.0058,
+        heightWeight: 0.65,
+        mistHeight: 24,
+        mistStrength: 0.24,
+        maxOpacity: 0.96,
         sunScatter: 0.65,
       };
     case 'night':
@@ -230,12 +230,12 @@ function getHeightFogParams(preset: LightingPreset, fogSlider: number): Atmosphe
         sunColor,
         sunDir: p.sunDir.clone(),
         density,
-        startDist: 110,
-        heightFalloff: 0.0055,
-        heightWeight: 0.65,
-        mistHeight: 18,
-        mistStrength: 0.14,
-        maxOpacity: 0.9,
+        startDist: 65,
+        heightFalloff: 0.0052,
+        heightWeight: 0.6,
+        mistHeight: 20,
+        mistStrength: 0.18,
+        maxOpacity: 0.97,
         sunScatter: 0.18,
       };
     case 'daylight':
@@ -245,12 +245,12 @@ function getHeightFogParams(preset: LightingPreset, fogSlider: number): Atmosphe
         sunColor,
         sunDir: p.sunDir.clone(),
         density,
-        startDist: 160,
-        heightFalloff: 0.0065,
-        heightWeight: 0.72,
-        mistHeight: 18,
-        mistStrength: 0.12,
-        maxOpacity: 0.8,
+        startDist: 90,
+        heightFalloff: 0.006,
+        heightWeight: 0.65,
+        mistHeight: 20,
+        mistStrength: 0.18,
+        maxOpacity: 0.96,
         sunScatter: 0.45,
       };
   }
@@ -284,7 +284,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         hemiIntensity: 0.96,
         ambientColor: 0x9bc4ec,
         ambientIntensity: 0.16,
-        fogDensityScale: 0.24,
+        fogDensityScale: 0.56,
       };
     case 'overcast':
       return {
@@ -312,7 +312,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         hemiIntensity: 1.02,
         ambientColor: 0x7d8ea1,
         ambientIntensity: 0.14,
-        fogDensityScale: 0.3,
+        fogDensityScale: 0.62,
       };
     case 'night':
       return {
@@ -340,7 +340,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         hemiIntensity: 0.52,
         ambientColor: 0x0e1830,
         ambientIntensity: 0.14,
-        fogDensityScale: 0.42,
+        fogDensityScale: 0.72,
       };
     case 'sunset':
     default:
@@ -369,7 +369,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         hemiIntensity: 0.86,
         ambientColor: 0x361e3e,
         ambientIntensity: 0.18,
-        fogDensityScale: 0.36,
+        fogDensityScale: 0.68,
       };
   }
 }
