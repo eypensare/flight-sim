@@ -1088,7 +1088,11 @@ function configurePbrTexture(tex: THREE.Texture, isColor: boolean): THREE.Textur
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.needsUpdate = true;
+  // Never set needsUpdate=true while tex.image is null/undefined (Three.js r188 WebGPURenderer
+  // crashes on `image.complete` when texture.version > 0 and image === null).
+  if (tex.image != null) {
+    tex.needsUpdate = true;
+  }
   return tex;
 }
 
@@ -1150,7 +1154,9 @@ export function applyPbrCacheAnisotropy(maxAniso: number): void {
     for (const tex of [set.albedo, set.normal, set.roughness]) {
       if (tex.anisotropy !== target) {
         tex.anisotropy = target;
-        tex.needsUpdate = true;
+        if (tex.image != null) {
+          tex.needsUpdate = true;
+        }
       }
     }
   }
