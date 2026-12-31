@@ -202,12 +202,12 @@ function getHeightFogParams(preset: LightingPreset, fogSlider: number): Atmosphe
         sunColor,
         sunDir: p.sunDir.clone(),
         density,
-        startDist: 70,
-        heightFalloff: 0.0062,
-        heightWeight: 0.72,
-        mistHeight: 38,
-        mistStrength: 0.42,
-        maxOpacity: 0.82,
+        startDist: 140,
+        heightFalloff: 0.0072,
+        heightWeight: 0.76,
+        mistHeight: 24,
+        mistStrength: 0.22,
+        maxOpacity: 0.76,
         sunScatter: 0.28,
       };
     case 'sunset':
@@ -216,12 +216,12 @@ function getHeightFogParams(preset: LightingPreset, fogSlider: number): Atmosphe
         sunColor,
         sunDir: p.sunDir.clone(),
         density,
-        startDist: 50,
-        heightFalloff: 0.005,
-        heightWeight: 0.62,
-        mistHeight: 34,
-        mistStrength: 0.35,
-        maxOpacity: 0.9,
+        startDist: 120,
+        heightFalloff: 0.0062,
+        heightWeight: 0.7,
+        mistHeight: 22,
+        mistStrength: 0.2,
+        maxOpacity: 0.86,
         sunScatter: 0.65,
       };
     case 'night':
@@ -230,12 +230,12 @@ function getHeightFogParams(preset: LightingPreset, fogSlider: number): Atmosphe
         sunColor,
         sunDir: p.sunDir.clone(),
         density,
-        startDist: 45,
-        heightFalloff: 0.004,
-        heightWeight: 0.5,
-        mistHeight: 24,
-        mistStrength: 0.22,
-        maxOpacity: 0.92,
+        startDist: 110,
+        heightFalloff: 0.0055,
+        heightWeight: 0.65,
+        mistHeight: 18,
+        mistStrength: 0.14,
+        maxOpacity: 0.9,
         sunScatter: 0.18,
       };
     case 'daylight':
@@ -245,12 +245,12 @@ function getHeightFogParams(preset: LightingPreset, fogSlider: number): Atmosphe
         sunColor,
         sunDir: p.sunDir.clone(),
         density,
-        startDist: 55,
-        heightFalloff: 0.0045,
-        heightWeight: 0.55,
-        mistHeight: 28,
-        mistStrength: 0.25,
-        maxOpacity: 0.88,
+        startDist: 160,
+        heightFalloff: 0.0065,
+        heightWeight: 0.72,
+        mistHeight: 18,
+        mistStrength: 0.12,
+        maxOpacity: 0.8,
         sunScatter: 0.45,
       };
   }
@@ -284,7 +284,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         hemiIntensity: 0.96,
         ambientColor: 0x9bc4ec,
         ambientIntensity: 0.16,
-        fogDensityScale: 0.52,
+        fogDensityScale: 0.24,
       };
     case 'overcast':
       return {
@@ -312,7 +312,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         hemiIntensity: 1.02,
         ambientColor: 0x7d8ea1,
         ambientIntensity: 0.14,
-        fogDensityScale: 0.44,
+        fogDensityScale: 0.3,
       };
     case 'night':
       return {
@@ -340,7 +340,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         hemiIntensity: 0.52,
         ambientColor: 0x0e1830,
         ambientIntensity: 0.14,
-        fogDensityScale: 1.0,
+        fogDensityScale: 0.42,
       };
     case 'sunset':
     default:
@@ -369,7 +369,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         hemiIntensity: 0.86,
         ambientColor: 0x361e3e,
         ambientIntensity: 0.18,
-        fogDensityScale: 1.0,
+        fogDensityScale: 0.36,
       };
   }
 }
@@ -622,11 +622,11 @@ export function createSkyDomeMaterial(
       const cirrus = smoothstep(
         0.59,
         0.86,
-        skyNoise(vec2(cloudUv.x.mul(5.2), cloudUv.y.mul(1.35)).add(vec2(31.4, -14.2)))
+        skyNoise(vec2(warpUv.x.mul(3.2), warpUv.y.mul(1.6)).add(vec2(31.4, -14.2)))
       );
       const cirrusBand = smoothstep(0.08, 0.25, elev).mul(float(1.0).sub(smoothstep(0.48, 0.84, elev)));
       const cirrusCol = mix(uCloudShadowTint, uCloudTint, float(0.64).add(forwardRim.mul(0.34)));
-      sky.assign(mix(sky, cirrusCol, cirrus.mul(cirrusBand).mul(uCloudOpacity).mul(0.3)));
+      sky.assign(mix(sky, cirrusCol, cirrus.mul(cirrusBand).mul(uCloudOpacity).mul(0.24)));
     });
 
     // Seamless horizon aerial-perspective mist & lower hemisphere ground bounce
