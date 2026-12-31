@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Node } from 'three/webgpu';
 import {
   Fn,
   abs,
@@ -7,7 +8,7 @@ import {
   max,
   min,
   positionWorld,
-  smoothstep,
+  smoothstep as tslSmoothstep,
   uniform,
   vec2,
 } from 'three/tsl';
@@ -265,7 +266,7 @@ const WARSHIP_SPECS: ReadonlyArray<{ x: number; z: number; rotY: number; moving:
  */
 function buildNavalShoreFoamMask() {
   const sdBox = (
-    p: ReturnType<typeof vec2>,
+    p: Node<'vec2'>,
     cx: number,
     cz: number,
     hx: number,
@@ -306,7 +307,7 @@ function buildNavalShoreFoamMask() {
       d = min(d, dShip);
     }
 
-    return float(1.0).sub(smoothstep(0.0, 9.0, max(d, float(0.0))));
+    return float(1.0).sub(tslSmoothstep(0.0, 9.0, max(d, float(0.0))));
   })();
 }
 
