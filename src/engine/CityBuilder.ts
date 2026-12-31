@@ -36,6 +36,12 @@ import {
   type PresetMapId,
 } from './types';
 import { buildMilitaryValleyMap } from './MilitaryValleyBuilder';
+import {
+  createAtmosphericFogNode,
+  createMultiScaleGroundMaterial,
+  createNightEmissiveInstancedMaterial,
+  type AtmosphericFogOptions,
+} from './TacticalShaders';
 
 // Deterministic Mulberry32 PRNG
 export function createRng(seed: number): () => number {
@@ -170,6 +176,86 @@ export function computeFogDensity(fogSlider: number): number {
   return 0.0004 + THREE.MathUtils.clamp(fogSlider, 0, 1) * 0.0075;
 }
 
+export function getNightEmissiveScale(preset: LightingPreset): number {
+  switch (preset) {
+    case 'night':
+      return 1.0;
+    case 'sunset':
+      return 0.78;
+    case 'overcast':
+      return 0.22;
+    case 'daylight':
+    default:
+      return 0.0;
+  }
+}
+
+function getHeightFogParams(preset: LightingPreset, fogSlider: number): AtmosphericFogOptions {
+  const p = getAtmospherePreset(preset);
+  const density = computeFogDensity(fogSlider) * p.fogDensityScale;
+  const sunColor = new THREE.Color(p.sunLightColor).lerp(p.goldenHorizon, 0.55);
+
+  switch (preset) {
+    case 'overcast':
+      return {
+        color: p.fogColor.clone(),
+        sunColor,
+        sunDir: p.sunDir.clone(),
+        density,
+        startDist: 70,
+        heightFalloff: 0.0062,
+        heightWeight: 0.72,
+        mistHeight: 38,
+        mistStrength: 0.42,
+        maxOpacity: 0.82,
+        sunScatter: 0.28,
+      };
+    case 'sunset':
+      return {
+        color: p.fogColor.clone(),
+        sunColor,
+        sunDir: p.sunDir.clone(),
+        density,
+        startDist: 50,
+        heightFalloff: 0.005,
+        heightWeight: 0.62,
+        mistHeight: 34,
+        mistStrength: 0.35,
+        maxOpacity: 0.9,
+        sunScatter: 0.65,
+      };
+    case 'night':
+      return {
+        color: p.fogColor.clone(),
+        sunColor,
+        sunDir: p.sunDir.clone(),
+        density,
+        startDist: 45,
+        heightFalloff: 0.004,
+        heightWeight: 0.5,
+        mistHeight: 24,
+        mistStrength: 0.22,
+        maxOpacity: 0.92,
+        sunScatter: 0.18,
+      };
+    case 'daylight':
+    default:
+      return {
+        color: p.fogColor.clone(),
+        sunColor,
+        sunDir: p.sunDir.clone(),
+        density,
+        startDist: 55,
+        heightFalloff: 0.0045,
+        heightWeight: 0.55,
+        mistHeight: 28,
+        mistStrength: 0.25,
+        maxOpacity: 0.88,
+        sunScatter: 0.45,
+      };
+  }
+}
+
 export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
   switch (preset) {
     case 'daylight':
@@ -186,7 +272,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         sunHaloStrength: 0.48,
         starVisibility: 0.0,
         cloudTint: new THREE.Color('#f7faff'),
-        cloudShadowTint: new THREE.Color('#7f9ec0'),
+        cloudShadowTint: new THREE.Color('#6986a8'),
         cloudOpacity: 0.38,
         airglowStrength: 0.0,
         groundBounce: new THREE.Color('#5a554c'),
@@ -202,31 +288,31 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
       };
     case 'overcast':
       return {
-        zenith: new THREE.Color('#647384'),
-        mid: new THREE.Color('#8795a6'),
-        antiHorizon: new THREE.Color('#b8c3d0'),
-        warmHorizon: new THREE.Color('#c2cbd6'),
-        goldenHorizon: new THREE.Color('#d4dce6'),
-        fogColor: new THREE.Color(0xa6b2c0),
-        sunDir: new THREE.Vector3(0.25, 0.88, 0.3).normalize(),
+        zenith: new THREE.Color('#354456'),
+        mid: new THREE.Color('#5b6d82'),
+        antiHorizon: new THREE.Color('#8fa2b5'),
+        warmHorizon: new THREE.Color('#a8b8c8'),
+        goldenHorizon: new THREE.Color('#d8e4f0'),
+        fogColor: new THREE.Color(0x899bad),
+        sunDir: new THREE.Vector3(0.32, 0.72, 0.58).normalize(),
         sunDiscColor: new THREE.Color(1.0, 1.0, 1.0),
         sunDiscScale: 0.0,
-        sunHaloStrength: 0.12,
+        sunHaloStrength: 0.32,
         starVisibility: 0.0,
-        cloudTint: new THREE.Color('#d6dee8'),
-        cloudShadowTint: new THREE.Color('#6f7d8d'),
-        cloudOpacity: 0.58,
+        cloudTint: new THREE.Color('#eef5fc'),
+        cloudShadowTint: new THREE.Color('#2f3b49'),
+        cloudOpacity: 0.84,
         airglowStrength: 0.0,
-        groundBounce: new THREE.Color('#4f5761'),
-        sunLightColor: 0xdce6f0,
-        sunLightIntensity: 1.25,
-        allowShadows: false,
-        hemiSkyColor: 0xc4d0dc,
-        hemiGroundColor: 0x5c6570,
-        hemiIntensity: 1.35,
-        ambientColor: 0x98a6b6,
-        ambientIntensity: 0.28,
-        fogDensityScale: 0.82,
+        groundBounce: new THREE.Color('#3b4552'),
+        sunLightColor: 0xe6f0fa,
+        sunLightIntensity: 2.05,
+        allowShadows: true,
+        hemiSkyColor: 0xb6cadf,
+        hemiGroundColor: 0x38424d,
+        hemiIntensity: 1.02,
+        ambientColor: 0x7d8ea1,
+        ambientIntensity: 0.14,
+        fogDensityScale: 0.44,
       };
     case 'night':
       return {
@@ -242,7 +328,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         sunHaloStrength: 0.32,
         starVisibility: 1.0,
         cloudTint: new THREE.Color('#284372'),
-        cloudShadowTint: new THREE.Color('#050a18'),
+        cloudShadowTint: new THREE.Color('#040814'),
         cloudOpacity: 0.30,
         airglowStrength: 0.46,
         groundBounce: new THREE.Color('#0b1322'),
@@ -271,7 +357,7 @@ export function getAtmospherePreset(preset: LightingPreset): SkyPalette {
         sunHaloStrength: 0.88,
         starVisibility: 0.44,
         cloudTint: new THREE.Color('#ff8c4a'),
-        cloudShadowTint: new THREE.Color('#2c183f'),
+        cloudShadowTint: new THREE.Color('#211234'),
         cloudOpacity: 0.48,
         airglowStrength: 0.22,
         groundBounce: new THREE.Color('#7a371b'),
@@ -292,6 +378,10 @@ const skyHash21 = Fn(([pIn]: [Node<'vec2'>]) => {
   const p = fract(pIn.mul(vec2(234.34, 435.345))).toVar();
   p.addAssign(dot(p, p.add(34.23)));
   return fract(p.x.mul(p.y));
+});
+
+const skyIgn = Fn(([pIn]: [Node<'vec2'>]) => {
+  return fract(float(52.9829189).mul(fract(dot(pIn, vec2(0.06711056, 0.00583715)))));
 });
 
 const skyNoise = Fn(([p]: [Node<'vec2'>]) => {
@@ -485,43 +575,58 @@ export function createSkyDomeMaterial(
       });
     }
 
-    // Directional rim-lit cumulus & high-altitude wispy cirrus clouds
+    // Dramatic rim-lit domain-warped FBM clouds (dark base + luminous silver lining) & wispy cirrus
     If(elev.greaterThan(0.01).and(uCloudOpacity.greaterThan(0.01)), () => {
       const cloudUv = dir.xz
-        .div(elev.add(0.19))
-        .mul(1.35)
+        .div(elev.add(0.18))
+        .mul(1.32)
         .add(vec2(uTime.mul(0.0038), uTime.mul(0.0011)));
-      const c1 = skyNoise(cloudUv.mul(2.1));
-      const c2 = skyNoise(cloudUv.mul(4.5).add(vec2(12.7, -8.3)));
-      const c3 = skyNoise(cloudUv.mul(9.0).add(vec2(-5.4, 21.1)));
-      const cloudRaw = c1.mul(0.56).add(c2.mul(0.3)).add(c3.mul(0.14));
-      const cloud = smoothstep(0.49, 0.8, cloudRaw);
-      const cloudBand = smoothstep(0.012, 0.11, elev).mul(float(1.0).sub(smoothstep(0.3, 0.68, elev)));
+      const warpUv = cloudUv.add(
+        vec2(
+          skyNoise(cloudUv.mul(1.15).add(vec2(4.2, -7.1))).sub(0.5),
+          skyNoise(cloudUv.mul(1.15).add(vec2(-9.3, 3.4))).sub(0.5)
+        ).mul(0.45)
+      );
+      const c1 = skyNoise(warpUv.mul(2.0));
+      const c2 = skyNoise(warpUv.mul(4.3).add(vec2(12.7, -8.3)));
+      const c3 = skyNoise(warpUv.mul(8.8).add(vec2(-5.4, 21.1)));
+      const c4 = skyNoise(warpUv.mul(17.5).add(vec2(19.2, 6.7)));
+      const cloudRaw = c1.mul(0.48).add(c2.mul(0.28)).add(c3.mul(0.16)).add(c4.mul(0.08));
 
-      const cSun = skyNoise(cloudUv.add(sunHorizDir.xz.mul(0.13)).mul(2.1));
-      const rimDir = clamp(c1.sub(cSun).mul(2.3).add(0.38), float(0.0), float(1.0));
-      const forwardRim = pow(max(sunDot, float(0.0001)), float(3.0))
-        .mul(0.42)
-        .add(pow(max(sunDot, float(0.0001)), float(12.0)).mul(0.48));
-      const edgeThin = float(1.0).sub(smoothstep(0.56, 0.86, cloudRaw));
-      const cloudCol0 = mix(
-        uCloudShadowTint,
-        uCloudTint,
-        clamp(rimDir.mul(0.72).add(forwardRim.mul(0.4)), float(0.0), float(1.0))
-      );
-      const cloudCol = cloudCol0.add(
-        uGoldenHorizon.mul(forwardRim).mul(edgeThin).mul(uSunHaloStrength).mul(0.32)
-      );
+      // Lower threshold gently on dense overcast skies for fuller dramatic cloud decks
+      const denseCover = smoothstep(0.56, 0.82, uCloudOpacity);
+      const coverLo = mix(float(0.47), float(0.29), denseCover);
+      const coverHi = mix(float(0.79), float(0.68), denseCover);
+      const cloud = smoothstep(coverLo, coverHi, cloudRaw);
+      const cloudBand = smoothstep(0.01, 0.095, elev).mul(float(1.0).sub(smoothstep(0.38, 0.86, elev).mul(float(1.0).sub(denseCover.mul(0.68)))));
+
+      const cSun = skyNoise(warpUv.add(sunHorizDir.xz.mul(0.14)).mul(2.0));
+      const rimDir = clamp(c1.sub(cSun).mul(2.6).add(0.42), float(0.0), float(1.0));
+      const thickness = smoothstep(coverLo, float(0.86), cloudRaw);
+      const darkBase = float(1.0).sub(thickness.mul(0.72));
+      const forwardRim = pow(max(sunDot, float(0.0001)), float(2.8))
+        .mul(0.46)
+        .add(pow(max(sunDot, float(0.0001)), float(11.0)).mul(0.52));
+      const silverEdge = smoothstep(coverLo.sub(0.08), coverLo.add(0.09), cloudRaw)
+        .mul(float(1.0).sub(smoothstep(coverLo.add(0.12), coverHi.add(0.08), cloudRaw)));
+
+      const litMix = clamp(rimDir.mul(0.68).mul(darkBase).add(forwardRim.mul(0.44)).add(silverEdge.mul(0.42)), float(0.0), float(1.0));
+      const cloudCol0 = mix(uCloudShadowTint, uCloudTint, litMix);
+      const silverGlow = uGoldenHorizon
+        .mul(silverEdge)
+        .mul(float(0.32).add(forwardRim.mul(0.85)))
+        .mul(float(0.28).add(uSunHaloStrength.mul(0.78)));
+      const cloudCol = cloudCol0.add(silverGlow.mul(0.58));
       sky.assign(mix(sky, cloudCol, cloud.mul(cloudBand).mul(uCloudOpacity)));
 
       const cirrus = smoothstep(
-        0.61,
-        0.88,
+        0.59,
+        0.86,
         skyNoise(vec2(cloudUv.x.mul(5.2), cloudUv.y.mul(1.35)).add(vec2(31.4, -14.2)))
       );
       const cirrusBand = smoothstep(0.08, 0.25, elev).mul(float(1.0).sub(smoothstep(0.48, 0.84, elev)));
-      const cirrusCol = mix(uCloudShadowTint, uCloudTint, float(0.62).add(forwardRim.mul(0.34)));
-      sky.assign(mix(sky, cirrusCol, cirrus.mul(cirrusBand).mul(uCloudOpacity).mul(0.34)));
+      const cirrusCol = mix(uCloudShadowTint, uCloudTint, float(0.64).add(forwardRim.mul(0.34)));
+      sky.assign(mix(sky, cirrusCol, cirrus.mul(cirrusBand).mul(uCloudOpacity).mul(0.3)));
     });
 
     // Seamless horizon aerial-perspective mist & lower hemisphere ground bounce
@@ -536,9 +641,13 @@ export function createSkyDomeMaterial(
       : uFogColor;
     sky.assign(mix(sky, lowerTarget, lowerBlend));
 
-    // Micro de-banding dither for silky twilight & night gradients
+    // Triangular-PDF Interleaved Gradient Noise dithering for silky overcast/twilight/night gradients
     if (!forIbl) {
-      sky.addAssign(skyHash21(screenCoordinate).sub(0.5).div(255.0));
+      const px = floor(screenCoordinate);
+      const triR = skyIgn(px).sub(skyIgn(px.add(vec2(1.7, 3.1))));
+      const triG = skyIgn(px.add(vec2(5.3, 1.9))).sub(skyIgn(px.add(vec2(7.1, 4.7))));
+      const triB = skyIgn(px.add(vec2(2.9, 6.7))).sub(skyIgn(px.add(vec2(4.3, 9.1))));
+      sky.addAssign(vec3(triR, triG, triB).mul(1.35 / 255.0));
     }
 
     return max(sky, vec3(0.0, 0.0, 0.0));
@@ -591,6 +700,11 @@ export function createMapAtmosphere(
     computeFogDensity(visual.fogDensity) * initialPalette.fogDensityScale
   );
   scene.fog = fog;
+  const fogHandle = createAtmosphericFogNode(
+    getHeightFogParams(visual.lightingPreset, visual.fogDensity)
+  );
+  const sceneWithFogNode = scene as THREE.Scene & { fogNode?: Node | null };
+  sceneWithFogNode.fogNode = fogHandle.fogNode;
   scene.background = initialPalette.fogColor.clone();
 
   const skyGeo = new THREE.SphereGeometry(12, 48, 32);
@@ -619,7 +733,7 @@ export function createMapAtmosphere(
   sunLight.shadow.camera.far = 2200;
   sunLight.shadow.bias = -0.00025;
   sunLight.shadow.normalBias = 0.035;
-  sunLight.shadow.radius = 2.0;
+  sunLight.shadow.radius = visual.lightingPreset === 'overcast' ? 3.5 : 2.0;
   const initShadowSize = visual.quality === 'high' ? 2048 : 1024;
   sunLight.shadow.mapSize.set(initShadowSize, initShadowSize);
   root.add(sunLight);
@@ -652,6 +766,7 @@ export function createMapAtmosphere(
     sunLight.intensity = p.sunLightIntensity;
     sunLight.position.copy(sunLight.target.position).addScaledVector(currentSunDir, LIGHT_DIST);
     sunLight.castShadow = opts.shadowsEnabled && p.allowShadows;
+    sunLight.shadow.radius = opts.lightingPreset === 'overcast' ? 3.5 : 2.0;
 
     hemiLight.color.setHex(p.hemiSkyColor);
     hemiLight.groundColor.setHex(p.hemiGroundColor);
@@ -660,9 +775,10 @@ export function createMapAtmosphere(
     ambientLight.color.setHex(p.ambientColor);
     ambientLight.intensity = p.ambientIntensity;
 
-    // Update fog & scene background live
+    // Update height-aware TSL fog & legacy FogExp2 fallback + scene background live
     fog.color.copy(p.fogColor);
     fog.density = computeFogDensity(opts.fogDensity) * p.fogDensityScale;
+    fogHandle.update(getHeightFogParams(opts.lightingPreset, opts.fogDensity));
     if (scene.background instanceof THREE.Color) {
       scene.background.copy(p.fogColor);
     } else {
@@ -708,6 +824,9 @@ export function createMapAtmosphere(
   const dispose = () => {
     if (scene.fog === fog) {
       scene.fog = null;
+    }
+    if (sceneWithFogNode.fogNode === fogHandle.fogNode) {
+      sceneWithFogNode.fogNode = null;
     }
     if (sunLight.shadow.map) {
       sunLight.shadow.map.dispose();
@@ -1280,13 +1399,21 @@ export function finalizeProceduralResult(
       const interval = currentVisual.quality === 'high' ? 0 : 0.08;
       if (beaconAccum >= interval) {
         beaconAccum = 0;
+        const presetScale =
+          currentVisual.lightingPreset === 'night'
+            ? 1.0
+            : currentVisual.lightingPreset === 'sunset'
+              ? 0.85
+              : currentVisual.lightingPreset === 'overcast'
+                ? 0.38
+                : 0.18;
         for (let i = 0; i < beaconPhases.length; i++) {
           const pulse = 0.5 + 0.5 * Math.sin(elapsed * 2.8 + beaconPhases[i]);
           const sharp = Math.pow(pulse, 3.0);
           tmpColor.setRGB(
-            0.18 + sharp * beaconColorBase[0],
-            0.04 + sharp * beaconColorBase[1],
-            0.04 + sharp * beaconColorBase[2]
+            0.14 + sharp * beaconColorBase[0] * presetScale,
+            0.03 + sharp * beaconColorBase[1] * presetScale,
+            0.03 + sharp * beaconColorBase[2] * presetScale
           );
           beaconMesh.setColorAt(i, tmpColor);
         }
@@ -2982,13 +3109,12 @@ function buildMap5DesertBase(
   tracker.trackTex(helipadTex.map);
   tracker.trackTex(helipadTex.emissiveMap);
 
-  // Open desert ground plane (4000m x 4000m, y = 0)
+  // Open desert ground plane (4000m x 4000m, y = 0) — dual-scale procedural TSL desert sand
   const groundMat = tracker.trackMat(
-    new THREE.MeshStandardMaterial({
+    createMultiScaleGroundMaterial({
+      archetype: 'desert',
       map: sandTextures.map,
-      bumpMap: sandTextures.bumpMap,
-      bumpScale: 0.48,
-      roughnessMap: sandTextures.roughnessMap,
+      baseRepeat: 32,
       roughness: 0.96,
       metalness: 0.02,
     })
@@ -3001,14 +3127,13 @@ function buildMap5DesertBase(
   groundMesh.receiveShadow = true;
   tracker.root.add(groundMesh);
 
-  const skirtSandTex = tracker.trackTex(sandTextures.map.clone());
-  skirtSandTex.repeat.set(480, 480);
-  skirtSandTex.needsUpdate = true;
   const skirtMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(12000, 12000)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: skirtSandTex,
+      createMultiScaleGroundMaterial({
+        archetype: 'desert',
+        map: sandTextures.map,
+        baseRepeat: 32,
         roughness: 0.96,
         metalness: 0.0,
       })
@@ -3022,8 +3147,10 @@ function buildMap5DesertBase(
   const runwayMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(38, 980)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
+      createMultiScaleGroundMaterial({
+        archetype: 'runway_asphalt',
         map: runwayTex,
+        preserveMapUv: true,
         roughness: 0.86,
         metalness: 0.05,
       })
@@ -3036,7 +3163,12 @@ function buildMap5DesertBase(
 
   // Concrete taxiway aprons connecting runway to expanded hangars, tower, fuel depot & radar
   const apronMat = tracker.trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x7b756a, roughness: 0.9, metalness: 0.05 })
+    createMultiScaleGroundMaterial({
+      archetype: 'port_concrete',
+      baseColor: 0x7b756a,
+      roughness: 0.9,
+      metalness: 0.05,
+    })
   );
   const apronSpecs: Array<[number, number, number, number]> = [
     [-98, -60, 64, 420],  // West hangar apron
@@ -3059,17 +3191,25 @@ function buildMap5DesertBase(
   }
 
   // Military helipad at spawn
+  const spawnPadMat = tracker.trackMat(
+    new THREE.MeshStandardMaterial({
+      map: helipadTex.map,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: helipadTex.emissiveMap,
+      emissiveIntensity:
+        visual.lightingPreset === 'night'
+          ? 2.0
+          : visual.lightingPreset === 'sunset'
+            ? 1.35
+            : visual.lightingPreset === 'overcast'
+              ? 0.45
+              : 0.2,
+      roughness: 0.65,
+    })
+  );
   const spawnPad = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(18, 18)),
-    tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: helipadTex.map,
-        emissive: new THREE.Color(0xffffff),
-        emissiveMap: helipadTex.emissiveMap,
-        emissiveIntensity: 0.85,
-        roughness: 0.65,
-      })
-    )
+    spawnPadMat
   );
   spawnPad.rotation.x = -Math.PI / 2;
   spawnPad.position.set(0, 0.07, 455);
@@ -3353,18 +3493,12 @@ function buildMap5DesertBase(
   }
 
   // 6. WIDE ROLLING DESERT SAND DUNES (28 dunes across 350m..1650m as a single InstancedMesh)
-  const duneSandMap = tracker.trackTex(sandTextures.map.clone());
-  duneSandMap.repeat.set(3, 3);
-  duneSandMap.needsUpdate = true;
-  const duneSandBump = tracker.trackTex(sandTextures.bumpMap.clone());
-  duneSandBump.repeat.set(3, 3);
-  duneSandBump.needsUpdate = true;
   const duneMat = tracker.trackMat(
-    new THREE.MeshStandardMaterial({
-      map: duneSandMap,
-      bumpMap: duneSandBump,
-      bumpScale: 0.4,
-      color: 0xd9bc8c,
+    createMultiScaleGroundMaterial({
+      archetype: 'desert',
+      map: sandTextures.map,
+      baseRepeat: 24,
+      baseColor: 0xd9bc8c,
       roughness: 0.96,
       metalness: 0.0,
     })
@@ -3452,10 +3586,56 @@ function buildMap5DesertBase(
     false
   );
 
-  tracker.shadowCastersPrimary.push(steelMesh, concreteMesh, containerMesh);
-  tracker.root.add(concreteMesh, steelMesh, containerMesh, darkTrimMesh, beaconMesh);
+  // Preset-gated HDR emissive runway lights, threshold/approach bars, helipad & watchtower windows
+  const uNightLightScale = uniform(getNightEmissiveScale(visual.lightingPreset));
+  const nightEmissiveMat = tracker.trackMat(
+    createNightEmissiveInstancedMaterial(uNightLightScale)
+  );
+  const nightLightItems: InstanceTransform[] = [];
+  const rwWhite = new THREE.Color(2.5, 2.45, 2.25);
+  const rwAmber = new THREE.Color(2.8, 1.55, 0.35);
+  const rwGreen = new THREE.Color(0.35, 2.9, 0.9);
+  const rwRed = new THREE.Color(3.0, 0.24, 0.16);
+  const winGlow = new THREE.Color(2.1, 1.75, 0.85);
+  for (let z = -496; z <= 476; z += 42) {
+    const isWarnZone = z < -320 || z > 300;
+    const edgeCol = isWarnZone ? rwAmber : rwWhite;
+    nightLightItems.push(
+      { x: -20.8, y: 0.42, z, sx: 0.6, sy: 0.6, sz: 0.6, color: edgeCol },
+      { x: 20.8, y: 0.42, z, sx: 0.6, sy: 0.6, sz: 0.6, color: edgeCol }
+    );
+  }
+  for (const tz of [-500, 480]) {
+    for (let sx = -16; sx <= 16; sx += 4) {
+      nightLightItems.push({ x: sx, y: 0.38, z: tz, sx: 0.65, sy: 0.55, sz: 0.65, color: rwGreen });
+    }
+    const dir = tz < 0 ? -1 : 1;
+    for (let stepIdx = 1; stepIdx <= 4; stepIdx++) {
+      const az = tz + dir * stepIdx * 20;
+      nightLightItems.push({ x: 0, y: 0.45, z: az, sx: 3.4, sy: 0.5, sz: 0.65, color: rwRed });
+    }
+  }
+  for (const offset of [-6, 0, 6]) {
+    nightLightItems.push(
+      { x: offset, y: 0.32, z: 446, sx: 0.55, sy: 0.45, sz: 0.55, color: rwGreen },
+      { x: offset, y: 0.32, z: 464, sx: 0.55, sy: 0.45, sz: 0.55, color: rwGreen },
+      { x: -9, y: 0.32, z: 455 + offset, sx: 0.55, sy: 0.45, sz: 0.55, color: rwGreen },
+      { x: 9, y: 0.32, z: 455 + offset, sx: 0.55, sy: 0.45, sz: 0.55, color: rwGreen }
+    );
+  }
+  // Watchtower glowing cab window bands (all 4 sides)
+  nightLightItems.push(
+    { x: wtX, y: 17.1, z: wtZ + 4.46, sx: 7.4, sy: 1.25, sz: 0.16, color: winGlow },
+    { x: wtX, y: 17.1, z: wtZ - 4.46, sx: 7.4, sy: 1.25, sz: 0.16, color: winGlow },
+    { x: wtX + 4.46, y: 17.1, z: wtZ, sx: 0.16, sy: 1.25, sz: 7.4, color: winGlow },
+    { x: wtX - 4.46, y: 17.1, z: wtZ, sx: 0.16, sy: 1.25, sz: 7.4, color: winGlow }
+  );
+  const nightLightMesh = populateInstancedMesh(unitBoxGeo, nightEmissiveMat, nightLightItems, false, false);
 
-  return finalizeProceduralResult(
+  tracker.shadowCastersPrimary.push(steelMesh, concreteMesh, containerMesh);
+  tracker.root.add(concreteMesh, steelMesh, containerMesh, darkTrimMesh, beaconMesh, nightLightMesh);
+
+  const baseResult = finalizeProceduralResult(
     mapName,
     tracker,
     atmosphere,
@@ -3468,6 +3648,22 @@ function buildMap5DesertBase(
       radarRotor.rotation.y += dt * 1.15;
     }
   );
+
+  return {
+    ...baseResult,
+    setVisualSettings: (opts: MapVisualSettings) => {
+      baseResult.setVisualSettings(opts);
+      uNightLightScale.value = getNightEmissiveScale(opts.lightingPreset);
+      spawnPadMat.emissiveIntensity =
+        opts.lightingPreset === 'night'
+          ? 2.0
+          : opts.lightingPreset === 'sunset'
+            ? 1.35
+            : opts.lightingPreset === 'overcast'
+              ? 0.45
+              : 0.2;
+    },
+  };
 }
 
 // ============================================================================
