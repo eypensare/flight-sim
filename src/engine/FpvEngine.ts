@@ -49,6 +49,7 @@ import {
 } from './ReplayMp4Exporter';
 import { renderHudToCanvas } from './ReplayHudRenderer';
 import {
+  applyPbrCacheAnisotropy,
   createTacticalRenderPipeline,
   type TacticalRenderPipelineHandle,
 } from './TacticalShaders';
@@ -1302,6 +1303,7 @@ export class FpvEngine {
     if (!this.renderer || !this.renderer.hasInitialized()) return;
     const maxAniso = Math.min(8, this.renderer.getMaxAnisotropy());
     if (maxAniso <= 1) return;
+    applyPbrCacheAnisotropy(maxAniso);
     const texKeys = [
       'map',
       'normalMap',
@@ -1518,8 +1520,43 @@ export class FpvEngine {
     }
 
     if (this.renderer && this.renderer.hasInitialized()) {
-      await this.renderer.compileAsync(this.scene, this.camera);
+      // Temporarily reveal all hidden first-shot VFX meshes (ballistics prototypes, muzzle flashes,
+      // tracers, missile flames, flares, and explosion pools) so compileAsync & MRT pipeline
+      // warm-up compile their shaders BEFORE the loading screen closes.
+      const restoreBallistics = this.ballistics.prepareShaderPrewarm();
+      const savedKamikaze: Array<{ obj: THREE.Object3D; visible: boolean; frustumCulled: boolean }> = [];
+      const kamikazeRoot = this.scene.getObjectByName('kamikaze_root');
+      if (kamikazeRoot) {
+        kamikazeRoot.traverse((obj) => {
+          if (obj instanceof THREE.Light) return;
+          savedKamikaze.push({ obj, visible: obj.visible, frustumCulled: obj.frustumCulled });
+          obj.visible = true;
+          obj.frustumCulled = false;
+        });
+      }
+
+      try {
+        await this.renderer.compileAsync(this.scene, this.camera);
+        if (this.disposed) return;
+        // Execute 1 MRT warm-up pass so GTAO normal MRT + Bloom + NodeMaterial pipelines compile too
+        if (this.renderPipeline) {
+          this.renderPipeline.render();
+        }
+      } finally {
+        restoreBallistics();
+        for (const entry of savedKamikaze) {
+          entry.obj.visible = entry.visible;
+          entry.obj.frustumCulled = entry.frustumCulled;
+        }
+      }
+
       if (this.disposed) return;
+      // Render 1 clean frame with all VFX hidden again so canvas underneath overlay is pristine
+      if (this.renderPipeline) {
+        this.renderPipeline.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
     }
     onLaunchProgress?.("GPU shader'ları derleniyor…", 94);
     if (onLaunchProgress) {
