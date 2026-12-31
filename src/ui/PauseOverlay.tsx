@@ -116,6 +116,8 @@ export function PauseOverlay({
     aircraftId === 'a10c' ||
     Boolean(aircraftEntry?.isJet);
   const isSiha = telemetry.mode === 'siha' || aircraftId === 'mq9_reaper';
+  const isKamikaze = telemetry.mode === 'kamikaze' || aircraftId === 'switchblade600';
+  const isFpvDrone = !isJet && !isSiha && !isKamikaze && aircraftId === 'drone';
   const isKamikazeFailed =
     isCrashed &&
     telemetry.mode === 'kamikaze' &&
@@ -201,7 +203,7 @@ export function PauseOverlay({
 
     return (
       <div className="absolute inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/55 pointer-events-auto">
-        <div className="relative w-full max-w-xl max-h-[calc(100dvh-1.5rem)] overflow-y-auto rounded-[3px] bg-[#0c0f14]/95 border border-[#262e38] shadow-[0_24px_64px_rgba(0,0,0,0.88)]">
+        <div className="relative w-full max-w-xl max-h-[calc(100dvh-1.5rem)] overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden rounded-[3px] bg-[#0c0f14]/95 border border-[#262e38] shadow-[0_24px_64px_rgba(0,0,0,0.88)]">
           {/* Tactical Corner Brackets */}
           <div className={`pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 z-10 ${bracketColor}`} />
           <div className={`pointer-events-none absolute top-0 right-0 w-3.5 h-3.5 border-t-2 border-r-2 z-10 ${bracketColor}`} />
@@ -463,7 +465,7 @@ export function PauseOverlay({
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/55 pointer-events-auto">
       <div
-        className={`relative w-full max-w-lg max-h-[calc(100dvh-1.5rem)] overflow-y-auto rounded-[3px] ${GLASS_PANEL} p-4 sm:p-6 space-y-4 sm:space-y-5`}
+        className={`relative w-full max-w-lg max-h-[calc(100dvh-1.5rem)] overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden rounded-[3px] ${GLASS_PANEL} p-4 sm:p-6 space-y-4 sm:space-y-5`}
       >
         <div className="pointer-events-none absolute top-0 left-0 w-2.5 h-2.5 border-t border-l border-[#e5951a]/60" />
         <div className="pointer-events-none absolute bottom-0 right-0 w-2.5 h-2.5 border-b border-r border-[#e5951a]/60" />
@@ -472,7 +474,7 @@ export function PauseOverlay({
         <div className="flex items-start justify-between border-b border-[#222933] pb-3">
           <div className="space-y-0.5">
             <div className="font-mono text-[10px] tracking-[0.22em] uppercase text-[#e5951a]">
-              {modeLabel} · {!isJet && !isSiha ? `${telemetry.flightMode} · ` : ''}
+              {modeLabel} · {isFpvDrone ? `${telemetry.flightMode} · ` : ''}
               {telemetry.mapName}
             </div>
             <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
@@ -486,6 +488,8 @@ export function PauseOverlay({
 
         {/* Body */}
         <div className="space-y-3.5">
+          {isFpvDrone && (
+            <>
           <div className="space-y-1.5">
             <SectionLabel>Drone Profili</SectionLabel>
             <DroneProfilePicker
@@ -512,6 +516,8 @@ export function PauseOverlay({
               onChange={handleFlightMode}
             />
           </div>
+            </>
+          )}
 
           <div className="space-y-1.5">
             <SectionLabel>Zorluk</SectionLabel>

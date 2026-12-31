@@ -9,6 +9,7 @@ import {
   createTileableNoise2D,
   createTracker,
   finalizeProceduralResult,
+  getAtmospherePreset,
   populateInstancedMesh,
   type InstanceTransform,
 } from './CityBuilder';
@@ -18,7 +19,7 @@ import {
   createInstancedMeshesFromGlb,
   placeHeroGlb,
 } from './MapAssetHelper';
-import { enhanceOceanMaterial } from './TacticalShaders';
+import { enhanceOceanMaterial, type OceanMaterialOptions } from './TacticalShaders';
 
 const MAP_SIZE = 4500;
 const PIER_Y = 3.2;
@@ -137,14 +138,97 @@ export function sampleNavalSurfaceHeight(x: number, z: number): number {
 function getOceanTint(preset: LightingPreset): number {
   switch (preset) {
     case 'daylight':
-      return 0x164e78;
+      return 0x0f4975;
     case 'overcast':
-      return 0x2c4659;
+      return 0x243d4f;
     case 'night':
-      return 0x061322;
+      return 0x051020;
     case 'sunset':
     default:
-      return 0x13304c;
+      return 0x102944;
+  }
+}
+
+interface OceanAtmospherePreset {
+  tint: number;
+  skirtTint: THREE.Color;
+  shaderOptions: {
+    sunDir: THREE.Vector3;
+    sheenColor: THREE.Color;
+    sunColor: THREE.Color;
+    sunSpecStrength: number;
+    horizonColor: THREE.Color;
+    fresnelStrength: number;
+  };
+}
+
+function getOceanAtmospherePreset(preset: LightingPreset): OceanAtmospherePreset {
+  const p = getAtmospherePreset(preset);
+  const tint = getOceanTint(preset);
+  const baseColor = new THREE.Color(tint);
+
+  switch (preset) {
+    case 'daylight': {
+      const horizonColor = p.fogColor.clone().lerp(p.antiHorizon, 0.45);
+      return {
+        tint,
+        skirtTint: baseColor.clone().lerp(horizonColor, 0.14),
+        shaderOptions: {
+          sunDir: p.sunDir.clone(),
+          sheenColor: p.antiHorizon.clone().lerp(p.mid, 0.35),
+          sunColor: new THREE.Color(p.sunLightColor).lerp(p.goldenHorizon, 0.35),
+          sunSpecStrength: 0.95,
+          horizonColor,
+          fresnelStrength: 0.68,
+        },
+      };
+    }
+    case 'overcast': {
+      const horizonColor = p.fogColor.clone().lerp(p.antiHorizon, 0.38);
+      return {
+        tint,
+        skirtTint: baseColor.clone().lerp(horizonColor, 0.18),
+        shaderOptions: {
+          sunDir: p.sunDir.clone(),
+          sheenColor: p.mid.clone().lerp(p.antiHorizon, 0.5),
+          sunColor: new THREE.Color(p.sunLightColor),
+          sunSpecStrength: 0.1,
+          horizonColor,
+          fresnelStrength: 0.56,
+        },
+      };
+    }
+    case 'night': {
+      const horizonColor = p.fogColor.clone().lerp(p.antiHorizon, 0.42);
+      return {
+        tint,
+        skirtTint: baseColor.clone().lerp(horizonColor, 0.16),
+        shaderOptions: {
+          sunDir: p.sunDir.clone(),
+          sheenColor: p.mid.clone().lerp(p.goldenHorizon, 0.35),
+          sunColor: new THREE.Color(p.sunLightColor).lerp(p.goldenHorizon, 0.25),
+          sunSpecStrength: 0.58,
+          horizonColor,
+          fresnelStrength: 0.64,
+        },
+      };
+    }
+    case 'sunset':
+    default: {
+      const horizonColor = p.fogColor.clone().lerp(p.warmHorizon, 0.32);
+      return {
+        tint,
+        skirtTint: baseColor.clone().lerp(horizonColor, 0.16),
+        shaderOptions: {
+          sunDir: p.sunDir.clone(),
+          sheenColor: p.antiHorizon.clone().lerp(p.warmHorizon, 0.45),
+          sunColor: p.goldenHorizon.clone().lerp(new THREE.Color(p.sunLightColor), 0.45),
+          sunSpecStrength: 1.35,
+          horizonColor,
+          fresnelStrength: 0.78,
+        },
+      };
+    }
   }
 }
 
@@ -325,9 +409,20 @@ export async function buildNavalPortMap(
   tracker.trackTex(waveTex.bumpMap);
   tracker.trackTex(waveTex.roughnessMap);
 
+  const initialOcean = getOceanAtmospherePreset(visual.lightingPreset);
+  const oceanTimeUniform = { value: 0 };
+  const oceanLiveUniforms: OceanMaterialOptions = {
+    sunDir: { value: initialOcean.shaderOptions.sunDir.clone() },
+    sheenColor: { value: initialOcean.shaderOptions.sheenColor.clone() },
+    sunColor: { value: initialOcean.shaderOptions.sunColor.clone() },
+    sunSpecStrength: { value: initialOcean.shaderOptions.sunSpecStrength },
+    horizonColor: { value: initialOcean.shaderOptions.horizonColor.clone() },
+    fresnelStrength: { value: initialOcean.shaderOptions.fresnelStrength },
+  };
+
   const seaMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({
-      color: getOceanTint(visual.lightingPreset),
+      color: initialOcean.tint,
       bumpMap: waveTex.bumpMap,
       bumpScale: 0.45,
       roughnessMap: waveTex.roughnessMap,
@@ -336,8 +431,12 @@ export async function buildNavalPortMap(
       envMapIntensity: 1.55,
     })
   );
-  const oceanTimeUniform = { value: 0 };
-  enhanceOceanMaterial(seaMat, oceanTimeUniform);
+  const oceanShader = enhanceOceanMaterial(
+    seaMat,
+    oceanTimeUniform,
+    initialOcean.shaderOptions.sheenColor,
+    oceanLiveUniforms
+  );
   const seaMesh = new THREE.Mesh(tracker.trackGeo(new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE)), seaMat);
   seaMesh.rotation.x = -Math.PI / 2;
   seaMesh.position.y = 0;
@@ -346,11 +445,17 @@ export async function buildNavalPortMap(
 
   const seaSkirtMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({
-      color: getOceanTint(visual.lightingPreset),
+      color: initialOcean.skirtTint,
       roughness: 0.24,
       metalness: 0.28,
       envMapIntensity: 1.35,
     })
+  );
+  enhanceOceanMaterial(
+    seaSkirtMat,
+    oceanTimeUniform,
+    initialOcean.shaderOptions.sheenColor,
+    oceanLiveUniforms
   );
   const seaSkirt = new THREE.Mesh(tracker.trackGeo(new THREE.PlaneGeometry(16000, 16000)), seaSkirtMat);
   seaSkirt.rotation.x = -Math.PI / 2;
@@ -925,9 +1030,10 @@ export async function buildNavalPortMap(
     trimeshColliders,
     setVisualSettings: (opts: MapVisualSettings) => {
       baseResult.setVisualSettings(opts);
-      const seaCol = getOceanTint(opts.lightingPreset);
-      seaMat.color.setHex(seaCol);
-      seaSkirtMat.color.setHex(seaCol);
+      const nextOcean = getOceanAtmospherePreset(opts.lightingPreset);
+      seaMat.color.setHex(nextOcean.tint);
+      seaSkirtMat.color.copy(nextOcean.skirtTint);
+      oceanShader.update(nextOcean.shaderOptions);
       const showBeam = opts.lightingPreset === 'night' || opts.lightingPreset === 'sunset';
       beamGroup.visible = showBeam;
       beamMat.opacity = opts.lightingPreset === 'night' ? 0.26 : 0.16;
