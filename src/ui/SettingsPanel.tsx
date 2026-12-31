@@ -12,6 +12,7 @@ import type {
   CustomDroneYawDeg,
   GameSettings,
   GraphicsQuality,
+  RendererBackendKind,
 } from '../engine/types';
 
 const DRONE_YAW_OPTIONS: CustomDroneYawDeg[] = [0, 90, 180, 270];
@@ -48,6 +49,7 @@ interface SettingsPanelProps {
   droneModelError?: string | null;
   onUploadDroneModel?: (file: File) => void | Promise<void>;
   onResetDroneModel?: () => void | Promise<void>;
+  rendererBackend?: RendererBackendKind | null;
 }
 
 const TABS: Array<{
@@ -71,6 +73,7 @@ export function SettingsPanel({
   droneModelError = null,
   onUploadDroneModel,
   onResetDroneModel,
+  rendererBackend = null,
 }: SettingsPanelProps): React.ReactElement {
   const [activeTab, setActiveTab] = useState<SettingsTab>('drone');
   const [isDraggingDrone, setIsDraggingDrone] = useState<boolean>(false);
@@ -379,7 +382,36 @@ export function SettingsPanel({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-4">
             <div className="space-y-4">
               <div className="space-y-1.5">
-                <SectionLabel>Grafik Kalitesi</SectionLabel>
+                <SectionLabel
+                  right={
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wider uppercase ${
+                        rendererBackend === 'webgpu'
+                          ? 'border-emerald-400/40 bg-emerald-500/12 text-emerald-300'
+                          : rendererBackend === 'webgl2'
+                            ? 'border-amber-400/40 bg-amber-500/12 text-amber-300'
+                            : 'border-[#28313c] bg-[#121720] text-zinc-400'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          rendererBackend === 'webgpu'
+                            ? 'bg-emerald-400'
+                            : rendererBackend === 'webgl2'
+                              ? 'bg-amber-400'
+                              : 'bg-zinc-500'
+                        }`}
+                      />
+                      {rendererBackend === 'webgpu'
+                        ? 'WebGPU'
+                        : rendererBackend === 'webgl2'
+                          ? 'WebGL 2 Fallback'
+                          : 'Başlatılıyor…'}
+                    </span>
+                  }
+                >
+                  Grafik Kalitesi
+                </SectionLabel>
                 <Segmented
                   options={[
                     { id: 'performance' as GraphicsQuality, label: 'Performans' },
@@ -408,9 +440,21 @@ export function SettingsPanel({
                   }
                 />
                 <ToggleRow
+                  label="AO / Temas Gölgesi"
+                  checked={settings.aoEnabled}
+                  onToggle={() => update('aoEnabled', !settings.aoEnabled)}
+                />
+                <ToggleRow
                   label="Bloom Işık Parlaması"
                   checked={settings.bloomEnabled}
                   onToggle={() => update('bloomEnabled', !settings.bloomEnabled)}
+                />
+                <ToggleRow
+                  label="Motion Blur"
+                  checked={settings.motionBlurEnabled}
+                  onToggle={() =>
+                    update('motionBlurEnabled', !settings.motionBlurEnabled)
+                  }
                 />
               </div>
 
