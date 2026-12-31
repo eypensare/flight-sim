@@ -67,40 +67,50 @@ function TacticalSegmented<T extends string>({
   );
 }
 
-function PlatformSilhouette({
-  category,
+function AircraftShowcaseThumb({
   aircraftId,
+  name,
 }: {
-  category: PlatformCategory;
   aircraftId: AircraftId;
+  name: string;
 }): React.ReactElement {
-  let d: string;
-  if (category === 'fpv') {
-    d =
-      'M14 14l12 12M50 14L38 26M14 50l12-12M50 50L38 38M28 26h8v12h-8z M8 8h12v12H8z M44 8h12v12H44z M8 44h12v12H8z M44 44h12v12H44z';
-  } else if (category === 'kamikaze') {
-    d = 'M32 6l3 14 24 8v6l-24-2-1 18 7 6v3l-9-2-9 2v-3l7-6-1-18-24 2v-6l24-8z';
-  } else if (category === 'siha') {
-    d = 'M32 8l2.5 10L62 28v4L34 29l-1 20 7 6v3l-8-2-8 2v-3l7-6-1-20L2 32v-4l27.5-10z';
-  } else if (aircraftId === 'a10c') {
-    d = 'M32 6l3 10 6 4 20 2v8l-20 1-2 12 8 8v3l-15-3-15 3v-3l8-8-2-12-20-1v-8l20-2 6-4z';
-  } else if (aircraftId === 'f22a') {
-    d = 'M32 4l4 14 24 18v8L38 38l-2 14 6 6v3l-10-2-10 2v-3l6-6-2-14L4 44v-8l24-18z';
-  } else {
-    d = 'M32 5l3.5 12 1 10 20.500 14v5l-20.500-5.500-1 9.500 6.500 6v3L32 56.500 22 59v-3l6.500-6-1-9.500L7 46v-5l20.500-14 1-10z';
-  }
-  const stroke = category === 'fpv';
   return (
-    <svg viewBox="0 0 64 64" className="h-20 w-20 sm:h-28 sm:w-28 text-white" aria-hidden="true">
-      <path
-        d={d}
-        fill={stroke ? 'none' : 'currentColor'}
-        stroke="currentColor"
-        strokeWidth={stroke ? 3 : 0}
-        strokeLinecap="round"
-        strokeLinejoin="round"
+    <div className="relative h-24 w-24 sm:h-[104px] sm:w-[104px] shrink-0 rounded-lg overflow-hidden bg-[#080c13]/85 border border-white/10 flex items-center justify-center">
+      {/* Subtle dark tactical grid & radar reticle */}
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          backgroundImage:
+            'linear-gradient(to right, rgba(255,255,255,0.045) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.045) 1px, transparent 1px)',
+          backgroundSize: '16px 16px',
+        }}
       />
-    </svg>
+      <svg
+        viewBox="0 0 100 100"
+        className="pointer-events-none absolute inset-0 h-full w-full text-slate-300/15"
+        aria-hidden="true"
+      >
+        <circle cx="50" cy="50" r="38" fill="none" stroke="currentColor" strokeWidth="0.75" />
+        <circle
+          cx="50"
+          cy="50"
+          r="22"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="0.6"
+          strokeDasharray="2 3"
+        />
+        <line x1="50" y1="6" x2="50" y2="94" stroke="currentColor" strokeWidth="0.5" />
+        <line x1="6" y1="50" x2="94" y2="50" stroke="currentColor" strokeWidth="0.5" />
+      </svg>
+      <img
+        src={`${import.meta.env.BASE_URL}hangar/${aircraftId}.webp`}
+        alt={name}
+        draggable={false}
+        decoding="async"
+        className="relative z-10 h-[88%] w-[88%] object-contain select-none drop-shadow-[0_6px_14px_rgba(0,0,0,0.8)]"
+      />
+    </div>
   );
 }
 
@@ -178,6 +188,7 @@ export function MainMenu({
   const [selectedJetId, setSelectedJetId] = useState<AircraftId>('f16c');
   const [flightMode, setFlightMode] = useState<FlightMode>('ACRO');
   const [selectedPresetId, setSelectedPresetId] = useState<PresetMapId>('military_valley');
+  const [hoveredPresetId, setHoveredPresetId] = useState<PresetMapId | null>(null);
   const [customFile, setCustomFile] = useState<File | null>(null);
   const [customScale, setCustomScale] = useState<number>(1.0);
   const [customSpawnOffset, setCustomSpawnOffset] = useState<number>(0);
@@ -250,6 +261,9 @@ export function MainMenu({
   const selectedMapName = customFile
     ? customFile.name
     : (PRESET_MAPS.find((m) => m.id === selectedPresetId)?.name ?? 'Askeri Operasyon Vadisi');
+  const previewPresetId: PresetMapId = hoveredPresetId ?? selectedPresetId;
+  const previewMapInfo =
+    PRESET_MAPS.find((m) => m.id === previewPresetId) ?? PRESET_MAPS[0];
   const difficultyShortLabel =
     DIFFICULTY_OPTIONS.find((d) => d.id === difficulty)?.shortLabel ?? 'Gerçekçi';
 
@@ -359,7 +373,7 @@ export function MainMenu({
         >
           {/* UPPER ROW: single frosted hangar panel with aircraft showcase */}
           <div className="flex items-start justify-between gap-4 min-h-0 flex-1">
-            <section className="w-full max-w-[376px] max-h-full overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden rounded-xl bg-black/45 backdrop-blur-md border border-white/10 p-3.5 sm:p-4 space-y-4">
+            <section className="w-full max-w-[376px] max-h-full overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden rounded-xl bg-black/45 backdrop-blur-md border border-white/10 p-3 sm:p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-medium tracking-wide text-zinc-400">Hangar</div>
                 <button
@@ -373,8 +387,8 @@ export function MainMenu({
               </div>
 
               {/* Aircraft showcase (vitrin) */}
-              <div className="flex items-center gap-4">
-                <PlatformSilhouette category={category} aircraftId={activeAircraftId} />
+              <div className="flex items-center gap-3.5">
+                <AircraftShowcaseThumb aircraftId={activeAircraftId} name={activeEntry.name} />
                 <div className="min-w-0 space-y-1">
                   <div className="inline-block rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-300">
                     {CATEGORY_OPTIONS.find((c) => c.id === category)?.label}
@@ -498,6 +512,8 @@ export function MainMenu({
                     key={map.id}
                     type="button"
                     title={`${map.subtitle} — ${map.description}`}
+                    onMouseEnter={() => setHoveredPresetId(map.id)}
+                    onMouseLeave={() => setHoveredPresetId(null)}
                     onClick={() => {
                       setCustomFile(null);
                       setSelectedPresetId(map.id);
@@ -529,8 +545,43 @@ export function MainMenu({
               </button>
             </div>
 
-            {/* Bottom-Right Summary & Launch Button */}
-            <div className="flex flex-col items-end gap-1.5 shrink-0 ml-auto">
+            {/* Bottom-Right Map Preview Card, Summary & Launch Button */}
+            <div className="flex flex-col items-end gap-2 shrink-0 ml-auto">
+              <div className="w-60 sm:w-[272px] rounded-xl overflow-hidden bg-black/50 backdrop-blur-md border border-white/10 shadow-2xl">
+                {!customFile || hoveredPresetId !== null ? (
+                  <div className="relative aspect-video w-full overflow-hidden bg-[#080c13]">
+                    <img
+                      src={`${import.meta.env.BASE_URL}hangar/maps/${previewMapInfo.id}.webp`}
+                      alt={previewMapInfo.name}
+                      draggable={false}
+                      decoding="async"
+                      className="h-full w-full object-cover select-none"
+                    />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent" />
+                    <div className="absolute top-2 left-2 rounded-full bg-black/55 backdrop-blur-sm border border-white/10 px-2 py-0.5 text-[9px] font-mono uppercase tracking-[0.12em] text-zinc-200">
+                      {previewMapInfo.subtitle}
+                    </div>
+                    <div className="absolute inset-x-2.5 bottom-2">
+                      <div className="text-xs font-semibold text-white truncate">
+                        {previewMapInfo.name}
+                      </div>
+                      <div className="text-[10px] leading-tight text-zinc-300/90 line-clamp-1">
+                        {previewMapInfo.description}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="aspect-video w-full flex flex-col items-center justify-center gap-1.5 bg-[#080c13]/90 px-3 text-center">
+                    <FileBox className="w-6 h-6 text-[#e5951a]" />
+                    <div className="text-xs font-semibold text-white truncate max-w-full">
+                      {customFile.name}
+                    </div>
+                    <div className="text-[10px] font-mono text-zinc-400">
+                      Özel Harita · {customScale.toFixed(1)}x · +{customSpawnOffset} m
+                    </div>
+                  </div>
+                )}
+              </div>
               <div className="text-[11px] tracking-wide text-zinc-200 tabular-nums drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
                 {activeEntry.shortName} · {selectedMapName} · {difficultyShortLabel}
               </div>
