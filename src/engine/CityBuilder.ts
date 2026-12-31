@@ -40,6 +40,7 @@ import {
   createAtmosphericFogNode,
   createMultiScaleGroundMaterial,
   createNightEmissiveInstancedMaterial,
+  createPbrContainerMaterial,
   type AtmosphericFogOptions,
 } from './TacticalShaders';
 
@@ -1522,9 +1523,11 @@ function buildMap1NightCity(
   const groundMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(2000, 2000)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: asphaltTex.map,
-        roughnessMap: asphaltTex.roughnessMap,
+      createMultiScaleGroundMaterial({
+        archetype: 'runway_asphalt',
+        pbrSet: 'asphalt',
+        pbrTileSizeM: 14,
+        baseColor: 0x7a808f,
         roughness: 0.72,
         metalness: 0.22,
       })
@@ -1534,16 +1537,16 @@ function buildMap1NightCity(
   groundMesh.receiveShadow = true;
   tracker.root.add(groundMesh);
 
-  const skirtAsphaltTex = tracker.trackTex(asphaltTex.map.clone());
-  skirtAsphaltTex.repeat.set(440, 440);
-  skirtAsphaltTex.needsUpdate = true;
   const skirtMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(10000, 10000)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: skirtAsphaltTex,
-        color: 0x555c6e,
+      createMultiScaleGroundMaterial({
+        archetype: 'runway_asphalt',
+        pbrSet: 'asphalt',
+        pbrTileSizeM: 18,
+        baseColor: 0x555c6e,
         roughness: 0.88,
+        metalness: 0.08,
       })
     )
   );
@@ -2162,7 +2165,7 @@ function buildMap2TrainingArena(
 
   const containerMesh = populateInstancedMesh(
     unitBoxGeo,
-    tracker.trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.35 })),
+    tracker.trackMat(createPbrContainerMaterial({ tileSizeM: 2.8, metalness: 0.38, normalScale: 1.1 })),
     containerItems,
     true,
     true
@@ -2247,11 +2250,13 @@ function buildMap3IndustrialCorridors(
   const groundMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(2000, 2000)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: asphaltTex.map,
-        roughnessMap: asphaltTex.roughnessMap,
-        roughness: 0.65,
-        metalness: 0.28,
+      createMultiScaleGroundMaterial({
+        archetype: 'runway_asphalt',
+        pbrSet: 'asphalt',
+        pbrTileSizeM: 14,
+        baseColor: 0x7b8290,
+        roughness: 0.68,
+        metalness: 0.26,
       })
     )
   );
@@ -2259,16 +2264,16 @@ function buildMap3IndustrialCorridors(
   groundMesh.receiveShadow = true;
   tracker.root.add(groundMesh);
 
-  const skirtIndTex = tracker.trackTex(asphaltTex.map.clone());
-  skirtIndTex.repeat.set(440, 440);
-  skirtIndTex.needsUpdate = true;
   const skirtMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(10000, 10000)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: skirtIndTex,
-        color: 0x4c5462,
+      createMultiScaleGroundMaterial({
+        archetype: 'runway_asphalt',
+        pbrSet: 'asphalt',
+        pbrTileSizeM: 18,
+        baseColor: 0x4c5462,
         roughness: 0.9,
+        metalness: 0.08,
       })
     )
   );
@@ -2555,11 +2560,13 @@ function buildMap4SunsetTowers(
   const groundMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(2200, 2200)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: asphaltTex.map,
-        roughnessMap: asphaltTex.roughnessMap,
-        roughness: 0.55,
-        metalness: 0.3,
+      createMultiScaleGroundMaterial({
+        archetype: 'runway_asphalt',
+        pbrSet: 'asphalt',
+        pbrTileSizeM: 14,
+        baseColor: 0x80727a,
+        roughness: 0.58,
+        metalness: 0.28,
       })
     )
   );
@@ -2567,16 +2574,16 @@ function buildMap4SunsetTowers(
   groundMesh.receiveShadow = true;
   tracker.root.add(groundMesh);
 
-  const skirtSunsetTex = tracker.trackTex(asphaltTex.map.clone());
-  skirtSunsetTex.repeat.set(436, 436);
-  skirtSunsetTex.needsUpdate = true;
   const skirtMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(10000, 10000)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: skirtSunsetTex,
-        color: 0x5a4654,
+      createMultiScaleGroundMaterial({
+        archetype: 'runway_asphalt',
+        pbrSet: 'asphalt',
+        pbrTileSizeM: 18,
+        baseColor: 0x5a4654,
         roughness: 0.88,
+        metalness: 0.08,
       })
     )
   );
@@ -3109,12 +3116,13 @@ function buildMap5DesertBase(
   tracker.trackTex(helipadTex.map);
   tracker.trackTex(helipadTex.emissiveMap);
 
-  // Open desert ground plane (4000m x 4000m, y = 0) — dual-scale procedural TSL desert sand
+  // Open desert ground plane (4000m x 4000m, y = 0) — dual-scale PBR TSL desert sand
   const groundMat = tracker.trackMat(
     createMultiScaleGroundMaterial({
       archetype: 'desert',
-      map: sandTextures.map,
-      baseRepeat: 32,
+      pbrSet: 'desert',
+      pbrTileSizeM: 18,
+      baseColor: 0xd4b684,
       roughness: 0.96,
       metalness: 0.02,
     })
@@ -3132,8 +3140,9 @@ function buildMap5DesertBase(
     tracker.trackMat(
       createMultiScaleGroundMaterial({
         archetype: 'desert',
-        map: sandTextures.map,
-        baseRepeat: 32,
+        pbrSet: 'desert',
+        pbrTileSizeM: 22,
+        baseColor: 0xd4b684,
         roughness: 0.96,
         metalness: 0.0,
       })
@@ -3149,15 +3158,20 @@ function buildMap5DesertBase(
     tracker.trackMat(
       createMultiScaleGroundMaterial({
         archetype: 'runway_asphalt',
+        pbrSet: 'asphalt',
         map: runwayTex,
         preserveMapUv: true,
+        pbrTileSizeM: 12,
         roughness: 0.86,
         metalness: 0.05,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       })
     )
   );
   runwayMesh.rotation.x = -Math.PI / 2;
-  runwayMesh.position.set(0, 0.04, -10);
+  runwayMesh.position.set(0, 0.06, -10);
   runwayMesh.receiveShadow = true;
   tracker.root.add(runwayMesh);
 
@@ -3165,9 +3179,14 @@ function buildMap5DesertBase(
   const apronMat = tracker.trackMat(
     createMultiScaleGroundMaterial({
       archetype: 'port_concrete',
-      baseColor: 0x7b756a,
-      roughness: 0.9,
+      pbrSet: 'concrete',
+      pbrTileSizeM: 14,
+      baseColor: 0x948d80,
+      roughness: 0.88,
       metalness: 0.05,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     })
   );
   const apronSpecs: Array<[number, number, number, number]> = [
@@ -3185,7 +3204,7 @@ function buildMap5DesertBase(
   for (const [ax, az, aw, ad] of apronSpecs) {
     const apron = new THREE.Mesh(tracker.trackGeo(new THREE.PlaneGeometry(aw, ad)), apronMat);
     apron.rotation.x = -Math.PI / 2;
-    apron.position.set(ax, 0.03, az);
+    apron.position.set(ax, 0.04, az);
     apron.receiveShadow = true;
     tracker.root.add(apron);
   }
@@ -3205,6 +3224,9 @@ function buildMap5DesertBase(
               ? 0.45
               : 0.2,
       roughness: 0.65,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
     })
   );
   const spawnPad = new THREE.Mesh(
@@ -3212,7 +3234,7 @@ function buildMap5DesertBase(
     spawnPadMat
   );
   spawnPad.rotation.x = -Math.PI / 2;
-  spawnPad.position.set(0, 0.07, 455);
+  spawnPad.position.set(0, 0.09, 455);
   spawnPad.receiveShadow = true;
   tracker.root.add(spawnPad);
 
@@ -3496,8 +3518,8 @@ function buildMap5DesertBase(
   const duneMat = tracker.trackMat(
     createMultiScaleGroundMaterial({
       archetype: 'desert',
-      map: sandTextures.map,
-      baseRepeat: 24,
+      pbrSet: 'desert',
+      pbrTileSizeM: 18,
       baseColor: 0xd9bc8c,
       roughness: 0.96,
       metalness: 0.0,
@@ -3558,7 +3580,7 @@ function buildMap5DesertBase(
   );
   const containerMesh = populateInstancedMesh(
     unitBoxGeo,
-    tracker.trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.3 })),
+    tracker.trackMat(createPbrContainerMaterial({ tileSizeM: 2.8, metalness: 0.38, normalScale: 1.1 })),
     containerItems,
     true,
     true
