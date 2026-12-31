@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { MapBuildResult, MapTargetZone, MapVisualSettings } from './types';
+import { uniform } from 'three/tsl';
+import type { LightingPreset, MapBuildResult, MapTargetZone, MapVisualSettings } from './types';
 import {
   configureTexture,
   createCanvas,
@@ -9,6 +10,7 @@ import {
   createTileableNoise2D,
   createTracker,
   finalizeProceduralResult,
+  getNightEmissiveScale,
   populateInstancedMesh,
   type InstanceTransform,
 } from './CityBuilder';
@@ -16,6 +18,10 @@ import {
   buildHeightfieldTrimesh,
   sampleFootprintElevation,
 } from './MapAssetHelper';
+import {
+  createMultiScaleGroundMaterial,
+  createNightEmissiveInstancedMaterial,
+} from './TacticalShaders';
 
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v | 0;
@@ -494,6 +500,10 @@ export function buildMilitaryValleyMap(
     })
   );
   const hdrLightMat = tracker.trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  const uNightLightScale = uniform(getNightEmissiveScale(visual.lightingPreset));
+  const nightEmissiveMat = tracker.trackMat(
+    createNightEmissiveInstancedMaterial(uNightLightScale)
+  );
   const shrubMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({ color: 0x5c6648, roughness: 0.95, metalness: 0.02 })
   );
@@ -586,12 +596,11 @@ export function buildMilitaryValleyMap(
   const terrainMesh = new THREE.Mesh(
     terrainGeo,
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
+      createMultiScaleGroundMaterial({
+        archetype: 'arid_valley',
         map: valleyGroundTex.map,
-        bumpMap: valleyGroundTex.bumpMap,
-        bumpScale: 0.55,
-        roughnessMap: valleyGroundTex.roughnessMap,
-        roughness: 0.96,
+        baseRepeat: 36,
+        roughness: 0.95,
         metalness: 0.03,
         vertexColors: true,
       })
@@ -600,15 +609,14 @@ export function buildMilitaryValleyMap(
   terrainMesh.receiveShadow = true;
   tracker.root.add(terrainMesh);
 
-  // Seamless outer ground skirt (exact 3x scale & UV repeat of terrainMesh)
-  const skirtTex = tracker.trackTex(valleyGroundTex.map.clone());
-  skirtTex.repeat.set(540, 540);
-  skirtTex.needsUpdate = true;
+  // Seamless outer ground skirt (dual-scale TSL arid valley)
   const skirtMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(13500, 13500)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: skirtTex,
+      createMultiScaleGroundMaterial({
+        archetype: 'arid_valley',
+        map: valleyGroundTex.map,
+        baseRepeat: 36,
         roughness: 0.96,
         metalness: 0.02,
       })
@@ -634,8 +642,10 @@ export function buildMilitaryValleyMap(
   const runwayMesh = new THREE.Mesh(
     tracker.trackGeo(new THREE.PlaneGeometry(42, 1100)),
     tracker.trackMat(
-      new THREE.MeshStandardMaterial({
+      createMultiScaleGroundMaterial({
+        archetype: 'runway_asphalt',
         map: runwayTex,
+        preserveMapUv: true,
         roughness: 0.84,
         metalness: 0.08,
       })
@@ -648,9 +658,10 @@ export function buildMilitaryValleyMap(
 
   // Concrete West & East hangar aprons + connecting taxiways
   const apronMat = tracker.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x62605b,
-      roughness: 0.9,
+    createMultiScaleGroundMaterial({
+      archetype: 'port_concrete',
+      baseColor: 0x62605b,
+      roughness: 0.88,
       metalness: 0.06,
     })
   );
@@ -689,8 +700,10 @@ export function buildMilitaryValleyMap(
   }
 
   // Night-mode HDR runway edge lights (sharp small prismatic fixtures)
-  const amberLight = new THREE.Color(2.6, 1.55, 0.4);
-  const greenLight = new THREE.Color(0.35, 2.5, 0.85);
+  const amberLight = new THREE.Color(2.8, 1.6, 0.35);
+  const greenLight = new THREE.Color(0.35, 2.9, 0.9);
+  const redLight = new THREE.Color(3.1, 0.24, 0.16);
+  const winGlow = new THREE.Color(1.4, 2.2, 2.5);
   const cyanLight = new THREE.Color(0.35, 2.0, 2.6);
   for (let z = -472; z <= 612; z += 34) {
     const isEnd = z <= -456 || z >= 596;
@@ -700,14 +713,25 @@ export function buildMilitaryValleyMap(
       { x: 22.5, y: 0.45, z, sx: 0.55, sy: 0.55, sz: 0.55, color: col }
     );
   }
+  for (const tz of [-480, 620]) {
+    const dir = tz < 0 ? -1 : 1;
+    for (let sx = -16; sx <= 16; sx += 4) {
+      staticLightItems.push({ x: sx, y: 0.4, z: tz, sx: 0.65, sy: 0.55, sz: 0.65, color: greenLight });
+    }
+    for (let stepIdx = 1; stepIdx <= 4; stepIdx++) {
+      staticLightItems.push({ x: 0, y: 0.48, z: tz + dir * stepIdx * 20, sx: 4.0, sy: 0.5, sz: 0.65, color: redLight });
+    }
+  }
 
   // 3 Flat Concrete Helipads (main spawn pad + 2 apron pads + 1 FOB pad added later)
+  const getHelipadEmissive = (preset: LightingPreset) =>
+    preset === 'night' ? 2.05 : preset === 'sunset' ? 1.4 : preset === 'overcast' ? 0.45 : 0.22;
   const helipadMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({
       map: helipadTex.map,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: helipadTex.emissiveMap,
-      emissiveIntensity: 1.35,
+      emissiveIntensity: getHelipadEmissive(visual.lightingPreset),
       roughness: 0.6,
       metalness: 0.15,
     })
@@ -790,8 +814,14 @@ export function buildMilitaryValleyMap(
   // ATC Shaft
   concreteItems.push({ x: atcX, y: 15, z: atcZ, sx: 7.5, sy: 16, sz: 7.5, color: concLight });
   addBoxCollider(atcX, 15, atcZ, 7.5, 16, 7.5);
-  // ATC Cantilevered Glass Control Cab
+  // ATC Cantilevered Glass Control Cab + night emissive window bands
   glassItems.push({ x: atcX, y: 25.2, z: atcZ, sx: 12.2, sy: 3.6, sz: 12.2 });
+  staticLightItems.push(
+    { x: atcX, y: 25.2, z: atcZ + 6.18, sx: 10.6, sy: 1.5, sz: 0.2, color: winGlow },
+    { x: atcX, y: 25.2, z: atcZ - 6.18, sx: 10.6, sy: 1.5, sz: 0.2, color: winGlow },
+    { x: atcX + 6.18, y: 25.2, z: atcZ, sx: 0.2, sy: 1.5, sz: 10.6, color: winGlow },
+    { x: atcX - 6.18, y: 25.2, z: atcZ, sx: 0.2, sy: 1.5, sz: 10.6, color: winGlow }
+  );
   // ATC Flat Roof Cap
   concreteItems.push({ x: atcX, y: 27.6, z: atcZ, sx: 13.4, sy: 1.2, sz: 13.4, color: concDark });
   addBoxCollider(atcX, 25.6, atcZ, 13.4, 5.2, 13.4);
@@ -883,6 +913,12 @@ export function buildMilitaryValleyMap(
     concreteItems.push({ x: wx, y: 6.5, z: wz, sx: 4.8, sy: 13, sz: 4.8, color: concMid });
     addBoxCollider(wx, 6.5, wz, 4.8, 13, 4.8);
     glassItems.push({ x: wx, y: 14.3, z: wz, sx: 6.8, sy: 2.4, sz: 6.8 });
+    staticLightItems.push(
+      { x: wx, y: 14.3, z: wz + 3.48, sx: 5.6, sy: 0.95, sz: 0.16, color: winGlow },
+      { x: wx, y: 14.3, z: wz - 3.48, sx: 5.6, sy: 0.95, sz: 0.16, color: winGlow },
+      { x: wx + 3.48, y: 14.3, z: wz, sx: 0.16, sy: 0.95, sz: 5.6, color: winGlow },
+      { x: wx - 3.48, y: 14.3, z: wz, sx: 0.16, sy: 0.95, sz: 5.6, color: winGlow }
+    );
     concreteItems.push({ x: wx, y: 16.0, z: wz, sx: 7.6, sy: 1.0, sz: 7.6, color: concDark });
     addBoxCollider(wx, 14.7, wz, 7.6, 3.6, 7.6);
     beaconItems.push({ x: wx, y: 17.0, z: wz, sx: 0.7, sy: 0.7, sz: 0.7 });
@@ -985,6 +1021,7 @@ export function buildMilitaryValleyMap(
   concreteItems.push({ x: 0, y: 11.75, z: -1224, sx: 16, sy: 4.5, sz: 12, color: concLight });
   addBoxCollider(0, 11.75, -1224, 16, 4.5, 12);
   glassItems.push({ x: 0, y: 11.8, z: -1215.9, sx: 12, sy: 2.2, sz: 0.3 });
+  staticLightItems.push({ x: 0, y: 11.8, z: -1215.65, sx: 10.8, sy: 1.0, sz: 0.16, color: winGlow });
 
   // 4 Flat-Roofed Rectangular Supply Sheds / Barracks
   const fobSheds: ReadonlyArray<[number, number]> = [
@@ -1104,7 +1141,7 @@ export function buildMilitaryValleyMap(
   const rockMesh = populateInstancedMesh(rockOutcropGeo, terrainRockMat, rockItems, true, true);
   const glassMesh = populateInstancedMesh(unitBoxGeo, darkGlassMat, glassItems, false, true);
   const markingMesh = populateInstancedMesh(unitBoxGeo, markingMat, markingItems, false, true);
-  const staticLightMesh = populateInstancedMesh(unitBoxGeo, hdrLightMat, staticLightItems, false, false);
+  const staticLightMesh = populateInstancedMesh(unitBoxGeo, nightEmissiveMat, staticLightItems, false, false);
   const shrubMesh = populateInstancedMesh(unitBoxGeo, shrubMat, shrubItems, false, true);
   const beaconMesh = populateInstancedMesh(
     unitBoxGeo,
@@ -1152,5 +1189,10 @@ export function buildMilitaryValleyMap(
   return {
     ...baseResult,
     trimeshColliders: [terrainTrimesh],
+    setVisualSettings: (opts: MapVisualSettings) => {
+      baseResult.setVisualSettings(opts);
+      uNightLightScale.value = getNightEmissiveScale(opts.lightingPreset);
+      helipadMat.emissiveIntensity = getHelipadEmissive(opts.lightingPreset);
+    },
   };
 }
