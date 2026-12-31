@@ -1025,9 +1025,9 @@ export function createAtmosphericFogNode(
     const rayAvgY = max(float(0.0), mix(cameraPosition.y, positionWorld.y, float(0.62)));
     const altAtten = mix(float(1.0), exp(rayAvgY.negate().mul(uHeightFalloff)), uHeightWeight);
     const lowMist = exp(max(positionWorld.y, float(0.0)).negate().div(max(uMistHeight, float(1.0)))).mul(uMistStrength);
-    const downClarity = mix(float(0.76), float(1.0), smoothstep(-0.65, -0.05, rayDir.y));
+    const downClarity = mix(float(0.55), float(1.0), smoothstep(-0.7, -0.04, rayDir.y));
     const opticalDepth = effDist.mul(uDensity).mul(altAtten.add(lowMist)).mul(downClarity);
-    const densityCurve = float(1.0).sub(exp(opticalDepth.negate().sub(opticalDepth.mul(opticalDepth).mul(0.18))));
+    const densityCurve = float(1.0).sub(exp(opticalDepth.mul(opticalDepth).negate().sub(opticalDepth.mul(0.12))));
     return min(clamp(densityCurve, float(0.0), float(1.0)), uMaxOpacity);
   })();
 
@@ -1154,12 +1154,12 @@ export function createMultiScaleGroundMaterial(
     if (archetype === 'desert') {
       const rippleUv = vec2(wp.x.mul(0.065).add(wp.y.mul(0.022)).add(m1.x.mul(3.4)), wp.y.mul(0.04));
       streakVal = sin(rippleUv.x.mul(6.28318)).mul(0.5).add(0.5);
-      patchColorLow = vec3(0.76, 0.67, 0.56);
-      patchColorHigh = vec3(1.16, 1.11, 1.02);
-      normalGain = 0.26;
+      patchColorLow = vec3(0.68, 0.59, 0.48);
+      patchColorHigh = vec3(1.22, 1.15, 1.04);
+      normalGain = 0.32;
       rghMin = 0.86;
       rghMax = 0.98;
-      microWeight = 0.16;
+      microWeight = 0.2;
     } else if (archetype === 'arid_valley') {
       const strataUv = positionWorld.y.mul(0.22).add(m1.x.mul(3.2));
       streakVal = sin(strataUv).mul(0.5).add(0.5);
@@ -1189,12 +1189,12 @@ export function createMultiScaleGroundMaterial(
     } else {
       // port_concrete: weathered damp/oily patches + salt efflorescence + crisp aggregate
       streakVal = oceanValueNoise(wp.mul(0.055).add(vec2(11.3, -6.4)));
-      patchColorLow = vec3(0.72, 0.74, 0.76);
-      patchColorHigh = vec3(1.18, 1.16, 1.12);
-      normalGain = 0.22;
-      rghMin = 0.62;
-      rghMax = 0.93;
-      microWeight = 0.17;
+      patchColorLow = vec3(0.66, 0.68, 0.71);
+      patchColorHigh = vec3(1.24, 1.22, 1.18);
+      normalGain = 0.28;
+      rghMin = 0.58;
+      rghMax = 0.92;
+      microWeight = 0.21;
     }
 
     const grainFine = fNear.x.mul(0.6).add(fUltra.x.mul(0.4)).sub(0.5).mul(nearFade);
