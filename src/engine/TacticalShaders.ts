@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import {
   MeshStandardNodeMaterial,
   RenderPipeline,
+  type Node,
+  type NodeBuilder,
   type TextureNode,
+  type UniformNode,
   type WebGPURenderer,
 } from 'three/webgpu';
 import {
@@ -73,7 +76,7 @@ export interface TacticalRenderPipelineHandle {
 
 const LUMA_WEIGHTS = vec3(0.299, 0.587, 0.114);
 
-const tacHash12 = Fn(([pIn]: [ReturnType<typeof vec2>]) => {
+const tacHash12 = Fn(([pIn]: [Node<'vec2'>]) => {
   const p3 = fract(vec3(pIn.x, pIn.y, pIn.x).mul(0.1031)).toVar();
   p3.addAssign(dot(p3, vec3(p3.y, p3.z, p3.x).add(33.33)));
   return fract(p3.x.add(p3.y).mul(p3.z));
@@ -84,7 +87,7 @@ const tacHash12 = Fn(([pIn]: [ReturnType<typeof vec2>]) => {
  * vertex normals and gracefully falls back to `(0, 0, 1)` on normal-less primitives
  * (lines, contrails, particles) so TSL never emits missing-attribute warnings.
  */
-const safeNormalView = Fn((builder: { geometry?: THREE.BufferGeometry }) => {
+const safeNormalView = Fn((builder: NodeBuilder) => {
   if (!builder.geometry || !builder.geometry.hasAttribute('normal')) {
     return vec3(0.0, 0.0, 1.0);
   }
@@ -145,7 +148,7 @@ export function createTacticalRenderPipeline(
   let aoPass: GTAONode | null = null;
   let bloomPass: BloomNode | null = null;
 
-  const computeWarpedUv = Fn(([baseUv]: [ReturnType<typeof vec2>]) => {
+  const computeWarpedUv = Fn(([baseUv]: [Node<'vec2'>]) => {
     const centered = baseUv.mul(2.0).sub(1.0);
     const r2 = dot(centered, centered);
     const warped = centered.mul(float(1.0).add(uDistortion.mul(r2)));
@@ -515,13 +518,13 @@ export interface OceanMaterialOptions {
 }
 
 export interface OceanUniformSet {
-  uTime: ReturnType<typeof uniform<number>>;
-  uSheen: ReturnType<typeof uniform<THREE.Color>>;
-  uSunDir: ReturnType<typeof uniform<THREE.Vector3>>;
-  uSunColor: ReturnType<typeof uniform<THREE.Color>>;
-  uSunSpecStrength: ReturnType<typeof uniform<number>>;
-  uHorizonColor: ReturnType<typeof uniform<THREE.Color>>;
-  uFresnelStrength: ReturnType<typeof uniform<number>>;
+  uTime: UniformNode<'float'>;
+  uSheen: UniformNode<'color'>;
+  uSunDir: UniformNode<'vec3'>;
+  uSunColor: UniformNode<'color'>;
+  uSunSpecStrength: UniformNode<'float'>;
+  uHorizonColor: UniformNode<'color'>;
+  uFresnelStrength: UniformNode<'float'>;
 }
 
 export interface OceanMaterialHandle {
@@ -747,7 +750,7 @@ export function createOceanNodeMaterial(params: {
     const sunDir = normalize(uniforms.uSunDir);
     const sunAbove = smoothstep(-0.02, 0.08, sunDir.y);
     const backlit = pow(clamp(dot(viewDirW, sunDir.negate()), float(0.0), float(1.0)), float(3.0));
-    const sss = uBaseColor
+    const sss = vec3(uBaseColor)
       .add(vec3(0.04, 0.14, 0.15))
       .mul(backlit)
       .mul(smoothstep(0.48, 0.92, waveH))
