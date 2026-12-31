@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
   RenderPipeline,
   type Node,
@@ -20,24 +21,29 @@ import {
   exp,
   float,
   floor,
+  fog,
   fract,
+  instanceColor,
   length,
   max,
   min,
   mix,
   mrt,
   normalView,
+  normalWorldGeometry,
   normalize,
   output,
   pass,
   positionWorld,
   pow,
+  reflect,
   renderOutput,
   screenSize,
   sin,
   smoothstep,
   sqrt,
   step,
+  texture,
   transformNormalByViewMatrix,
   uniform,
   uv,
@@ -54,6 +60,11 @@ export interface TacticalPostParams {
   flir: number;
   gLoad: number;
   heatHaze: number;
+  heatNozzle0?: [number, number];
+  heatNozzle1?: [number, number];
+  heatNozzleCount?: number;
+  heatAxis?: [number, number];
+  heatRadius?: [number, number];
   time: number;
   highQuality: number;
   casStrength: number;
@@ -81,6 +92,32 @@ const tacHash12 = Fn(([pIn]: [Node<'vec2'>]) => {
   p3.addAssign(dot(p3, vec3(p3.y, p3.z, p3.x).add(33.33)));
   return fract(p3.x.add(p3.y).mul(p3.z));
 });
+
+const tacIgn = Fn(([pIn]: [Node<'vec2'>]) => {
+  return fract(float(52.9829189).mul(fract(dot(pIn, vec2(0.06711056, 0.00583715)))));
+});
+
+const evalNozzleMask = Fn(
+  ([baseUv, centerUv, axis, radius, aspect]: [
+    Node<'vec2'>,
+    Node<'vec2'>,
+    Node<'vec2'>,
+    Node<'vec2'>,
+    Node<'float'>,
+  ]) => {
+    const delta = vec2(baseUv.x.sub(centerUv.x).mul(aspect), baseUv.y.sub(centerUv.y));
+    const along = dot(delta, axis);
+    const perp = vec2(axis.y.negate(), axis.x);
+    const across = dot(delta, perp);
+    const spread = float(1.0).add(max(float(0.0), along.div(max(radius.y, float(0.001)))).mul(0.42));
+    const nx = across.div(max(radius.x.mul(spread), float(0.002)));
+    const ny = along.div(max(radius.y, float(0.002)));
+    const d2 = nx.mul(nx).add(ny.mul(ny));
+    return exp(d2.mul(-3.6))
+      .mul(smoothstep(-1.05, -0.1, ny))
+      .mul(float(1.0).sub(smoothstep(0.68, 1.32, d2)));
+  }
+);
 
 /**
  * Safe view-space normal MRT node: uses full shading `normalView` on all meshes with
@@ -128,6 +165,11 @@ export function createTacticalRenderPipeline(
   const uFlir = uniform(0.0);
   const uGLoad = uniform(0.0);
   const uHeatHaze = uniform(0.0);
+  const uHeatNozzle0 = uniform(new THREE.Vector2(0.5, 0.5));
+  const uHeatNozzle1 = uniform(new THREE.Vector2(0.5, 0.5));
+  const uHeatNozzleCount = uniform(0.0);
+  const uHeatAxis = uniform(new THREE.Vector2(0.0, 1.0));
+  const uHeatRadius = uniform(new THREE.Vector2(0.02, 0.055));
   const uTime = uniform(0.0);
   const uHighQuality = uniform(0.0);
   const uCasStrength = uniform(0.24);
@@ -158,26 +200,26 @@ export function createTacticalRenderPipeline(
       .add(0.5)
       .toVar();
 
-    // Afterburner heat-haze multi-frequency convective wake shimmer
-    If(uHeatHaze.greaterThan(0.01), () => {
-      const wakeSpread = float(1.0).add(max(float(0.0), float(0.46).sub(baseUv.y)).mul(1.45));
-      const plumeDelta = vec2(
-        baseUv.x.sub(0.5).div(wakeSpread),
-        baseUv.y.sub(0.43).mul(1.38)
-      );
-      const plumeMask = exp(dot(plumeDelta, plumeDelta).mul(-13.5));
-      const lowerWake = float(1.0)
-        .sub(smoothstep(0.22, 0.68, baseUv.y))
-        .mul(smoothstep(0.02, 0.16, baseUv.y));
-      const mask = plumeMask.mul(lowerWake).mul(uHeatHaze);
-      const w1 = sin(baseUv.y.mul(138.0).sub(uTime.mul(30.0)).add(baseUv.x.mul(29.0)));
-      const w2 = cos(baseUv.x.mul(116.0).sub(uTime.mul(21.0)).sub(baseUv.y.mul(46.0)));
-      const w3 = sin(baseUv.y.mul(235.0).add(baseUv.x.mul(74.0)).sub(uTime.mul(41.0)));
-      const shimmer = vec2(
-        w1.mul(0.58).add(w3.mul(0.42)),
-        w2.mul(0.68).sub(w3.mul(0.32)).mul(0.56)
-      );
-      outUv.addAssign(shimmer.mul(mask.mul(0.0044)));
+    // 3D-projected narrow elliptical afterburner exhaust heat-haze shimmer
+    If(uHeatHaze.greaterThan(0.01).and(uHeatNozzleCount.greaterThan(0.5)), () => {
+      const aspect = screenSize.x.div(max(screenSize.y, float(1.0)));
+      const axisN = normalize(uHeatAxis.add(vec2(0.0, 0.0001)));
+      const maskTotal = evalNozzleMask(baseUv, uHeatNozzle0, axisN, uHeatRadius, aspect).toVar();
+      If(uHeatNozzleCount.greaterThan(1.5), () => {
+        maskTotal.addAssign(evalNozzleMask(baseUv, uHeatNozzle1, axisN, uHeatRadius, aspect));
+      });
+      const mask = clamp(maskTotal, float(0.0), float(1.0)).mul(uHeatHaze);
+      const perp = vec2(axisN.y.negate(), axisN.x);
+      const scaledUv = vec2(baseUv.x.mul(aspect), baseUv.y);
+      const streamCoord = dot(scaledUv, axisN);
+      const crossCoord = dot(scaledUv, perp);
+      const w1 = sin(streamCoord.mul(360.0).sub(uTime.mul(48.0)).add(crossCoord.mul(95.0)));
+      const w2 = cos(crossCoord.mul(290.0).sub(uTime.mul(37.0)).sub(streamCoord.mul(145.0)));
+      const w3 = sin(streamCoord.mul(540.0).add(crossCoord.mul(165.0)).sub(uTime.mul(64.0)));
+      const shimmerDir = perp
+        .mul(w1.mul(0.62).add(w3.mul(0.38)))
+        .add(axisN.mul(w2.mul(0.32).sub(w3.mul(0.18))));
+      outUv.addAssign(vec2(shimmerDir.x.div(aspect), shimmerDir.y).mul(mask.mul(0.00165)));
     });
 
     return clamp(outUv, vec2(0.001, 0.001), vec2(0.999, 0.999));
@@ -434,6 +476,13 @@ export function createTacticalRenderPipeline(
       const vig = float(1.0).sub(smoothstep(0.42, 1.38, dist));
       outRgb.mulAssign(mix(float(1.0).sub(uVignette), float(1.0), vig));
 
+      // Triangular-PDF Interleaved Gradient Noise RGB dithering (eliminates 8-bit sky/fog/night banding)
+      const px = floor(baseUv.mul(screenSize));
+      const triR = tacIgn(px).sub(tacIgn(px.add(vec2(1.7, 3.1))));
+      const triG = tacIgn(px.add(vec2(5.3, 1.9))).sub(tacIgn(px.add(vec2(7.1, 4.7))));
+      const triB = tacIgn(px.add(vec2(2.9, 6.7))).sub(tacIgn(px.add(vec2(4.3, 9.1))));
+      outRgb.addAssign(vec3(triR, triG, triB).mul(0.9 / 255.0));
+
       return vec4(clamp(outRgb, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), float(1.0));
     })();
 
@@ -449,6 +498,21 @@ export function createTacticalRenderPipeline(
     if (params.flir !== undefined) uFlir.value = params.flir;
     if (params.gLoad !== undefined) uGLoad.value = params.gLoad;
     if (params.heatHaze !== undefined) uHeatHaze.value = params.heatHaze;
+    if (params.heatNozzle0 !== undefined) {
+      uHeatNozzle0.value.set(params.heatNozzle0[0], params.heatNozzle0[1]);
+    }
+    if (params.heatNozzle1 !== undefined) {
+      uHeatNozzle1.value.set(params.heatNozzle1[0], params.heatNozzle1[1]);
+    }
+    if (params.heatNozzleCount !== undefined) {
+      uHeatNozzleCount.value = params.heatNozzleCount;
+    }
+    if (params.heatAxis !== undefined) {
+      uHeatAxis.value.set(params.heatAxis[0], params.heatAxis[1]);
+    }
+    if (params.heatRadius !== undefined) {
+      uHeatRadius.value.set(params.heatRadius[0], params.heatRadius[1]);
+    }
     if (params.time !== undefined) uTime.value = params.time;
     if (params.highQuality !== undefined) uHighQuality.value = params.highQuality;
     if (params.casStrength !== undefined) uCasStrength.value = params.casStrength;
@@ -514,6 +578,7 @@ export interface OceanMaterialOptions {
   sunColor?: THREE.ColorRepresentation | { value: THREE.Color };
   sunSpecStrength?: number | { value: number };
   horizonColor?: THREE.ColorRepresentation | { value: THREE.Color };
+  zenithColor?: THREE.ColorRepresentation | { value: THREE.Color };
   fresnelStrength?: number | { value: number };
 }
 
@@ -524,6 +589,7 @@ export interface OceanUniformSet {
   uSunColor: UniformNode<'color'>;
   uSunSpecStrength: UniformNode<'float'>;
   uHorizonColor: UniformNode<'color'>;
+  uZenithColor: UniformNode<'color'>;
   uFresnelStrength: UniformNode<'float'>;
 }
 
@@ -573,6 +639,7 @@ export function createOceanUniformSet(
     uSunColor: uniform(resolveColor(options?.sunColor, 0xffd7a8)),
     uSunSpecStrength: uniform(resolveNumber(options?.sunSpecStrength, 0.95)),
     uHorizonColor: uniform(resolveColor(options?.horizonColor, sheenColorHex)),
+    uZenithColor: uniform(resolveColor(options?.zenithColor, 0x164a8a)),
     uFresnelStrength: uniform(resolveNumber(options?.fresnelStrength, 0.68)),
   };
 }
@@ -602,6 +669,10 @@ export function updateOceanUniformSet(
     const c = isUniformRef<THREE.Color>(next.horizonColor) ? next.horizonColor.value : next.horizonColor;
     uniforms.uHorizonColor.value.set(c);
   }
+  if (next.zenithColor !== undefined) {
+    const c = isUniformRef<THREE.Color>(next.zenithColor) ? next.zenithColor.value : next.zenithColor;
+    uniforms.uZenithColor.value.set(c);
+  }
   if (next.fresnelStrength !== undefined) {
     uniforms.uFresnelStrength.value = isUniformRef<number>(next.fresnelStrength)
       ? next.fresnelStrength.value
@@ -609,12 +680,45 @@ export function updateOceanUniformSet(
   }
 }
 
+const oceanValueNoise = Fn(([pIn]: [Node<'vec2'>]) => {
+  const i = floor(pIn);
+  const f0 = fract(pIn);
+  const f = f0.mul(f0).mul(vec2(3.0, 3.0).sub(f0.mul(2.0)));
+  const a = tacHash12(i);
+  const b = tacHash12(i.add(vec2(1.0, 0.0)));
+  const c = tacHash12(i.add(vec2(0.0, 1.0)));
+  const d = tacHash12(i.add(vec2(1.0, 1.0)));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+});
+
+/**
+ * Returns vec3(noiseValue, dNoise/dx, dNoise/dy) analytically with zero extra finite-difference taps.
+ */
+const oceanNoiseGrad = Fn(([pIn]: [Node<'vec2'>]) => {
+  const i = floor(pIn);
+  const f0 = fract(pIn);
+  const f = f0.mul(f0).mul(vec2(3.0, 3.0).sub(f0.mul(2.0)));
+  const df = f0.mul(vec2(1.0, 1.0).sub(f0)).mul(6.0);
+  const a = tacHash12(i);
+  const b = tacHash12(i.add(vec2(1.0, 0.0)));
+  const c = tacHash12(i.add(vec2(0.0, 1.0)));
+  const d = tacHash12(i.add(vec2(1.0, 1.0)));
+  const k1 = b.sub(a);
+  const k2 = c.sub(a);
+  const k3 = a.sub(b).sub(c).add(d);
+  const val = a.add(k1.mul(f.x)).add(k2.mul(f.y)).add(k3.mul(f.x).mul(f.y));
+  const gx = df.x.mul(k1.add(k3.mul(f.y)));
+  const gy = df.y.mul(k2.add(k3.mul(f.x)));
+  return vec3(val, gx, gy);
+});
+
 /**
  * Builds a pure TSL `MeshStandardNodeMaterial` for realistic ocean water (WebGPU & WebGL 2):
- *  - 4-layer animated multi-scale wave normal ripples with distance LOD fade
- *  - Crest shading, backlit subsurface scatter glow, and cellular broken whitecap foam
- *  - Schlick Fresnel grazing sky/horizon reflection
- *  - Tight GGX + broad solar/lunar specular glitter path across the water
+ *  - 6-layer non-collinear domain-warped exponential-sine waves (18°, 73°, 141°, 228°, 293°, 341°)
+ *  - Cross-rotated 2-octave FBM wind ripple normal synthesis with distance-based LOD smoothing
+ *  - Crest whitecap foam + optional SDF shoreline/hull foam mask
+ *  - Schlick Fresnel reflection of sky zenith/mid/horizon gradient via reflection vector
+ *  - Dual-lobe GGX micro-glint + broad solar/lunar sparkle path
  */
 export function createOceanNodeMaterial(params: {
   baseColor: THREE.ColorRepresentation;
@@ -624,6 +728,7 @@ export function createOceanNodeMaterial(params: {
   sharedUniforms?: OceanUniformSet;
   sheenColor?: THREE.ColorRepresentation;
   options?: OceanMaterialOptions;
+  shoreFoamMaskNode?: Node<'float'>;
 }): OceanMaterialHandle {
   const uniforms =
     params.sharedUniforms ??
@@ -631,6 +736,7 @@ export function createOceanNodeMaterial(params: {
 
   const uBaseColor = uniform(new THREE.Color(params.baseColor));
   const baseRoughness = params.roughness ?? 0.14;
+  const shoreFoamMaskNode = params.shoreFoamMaskNode ?? null;
 
   const material = new MeshStandardNodeMaterial({
     color: params.baseColor,
@@ -639,60 +745,124 @@ export function createOceanNodeMaterial(params: {
     envMapIntensity: params.envMapIntensity ?? 1.45,
   });
 
-  // Shared wave evaluation helper (evaluated cleanly in fragment stage)
+  // Shared domain-warped multi-directional wave evaluation (fragment stage)
   const computeWaveState = () => {
     const owPos = positionWorld.xz;
     const viewVecW = cameraPosition.sub(positionWorld);
     const camDist = length(viewVecW);
     const viewDirW = viewVecW.div(max(camDist, float(0.001)));
 
-    const detailFade = float(1.0).sub(smoothstep(180.0, 1450.0, camDist));
-    const midFade = float(1.0).sub(smoothstep(650.0, 3200.0, camDist));
+    // Distance LOD fades to eliminate horizon aliasing & moiré
+    const microFade = float(1.0).sub(smoothstep(45.0, 420.0, camDist));
+    const detailFade = float(1.0).sub(smoothstep(140.0, 1150.0, camDist));
+    const midFade = float(1.0).sub(smoothstep(450.0, 2600.0, camDist));
+    const macroFade = float(1.0).sub(smoothstep(1400.0, 5200.0, camDist).mul(0.72));
 
     const t = uniforms.uTime;
-    const p1 = owPos.x.mul(0.021).add(owPos.y.mul(0.015)).add(t.mul(0.74));
-    const p2 = owPos.x.mul(-0.016).add(owPos.y.mul(0.029)).sub(t.mul(0.58));
-    const p3 = owPos.x.mul(0.068).sub(owPos.y.mul(0.044)).add(t.mul(1.34));
-    const p4 = owPos.x.mul(0.148).add(owPos.y.mul(0.118)).sub(t.mul(2.08));
 
-    const w1 = sin(p1);
-    const c1 = cos(p1);
-    const w2 = sin(p2);
-    const c2 = cos(p2);
-    const w3 = sin(p3);
-    const c3 = cos(p3);
-    const w4 = sin(p4);
-    const c4 = cos(p4);
+    // 2-octave domain warp breaks any infinitely repeating crest lines
+    const warpA = oceanValueNoise(owPos.mul(0.0075).add(vec2(t.mul(0.03), t.mul(-0.021))));
+    const warpB = oceanValueNoise(
+      owPos.mul(0.016).add(vec2(13.7, -7.4)).sub(vec2(t.mul(0.042), t.mul(0.028)))
+    );
+    const warp = warpA.sub(0.5).mul(2.1).add(warpB.sub(0.5).mul(0.85));
 
-    const slopeX = c1
-      .mul(0.056)
-      .sub(c2.mul(0.038))
-      .add(c3.mul(0.068).mul(midFade))
-      .add(c4.mul(0.052).mul(detailFade));
-    const slopeZ = c1
-      .mul(0.038)
-      .add(c2.mul(0.058))
-      .sub(c3.mul(0.046).mul(midFade))
-      .add(c4.mul(0.042).mul(detailFade));
+    // 6 prime/non-collinear wave directions: 18°, 73°, 141°, 228°, 293°, 341°
+    const p1 = owPos.x.mul(0.9511).add(owPos.y.mul(0.309)).mul(0.058).add(t.mul(0.78)).add(warp.mul(0.65));
+    const e1 = exp(sin(p1).sub(1.0));
+    const d1 = e1.mul(cos(p1)).mul(0.095).mul(macroFade);
+
+    const p2 = owPos.x.mul(0.2924).add(owPos.y.mul(0.9563)).mul(0.097).add(t.mul(0.96)).add(warp.mul(0.82)).add(1.37);
+    const e2 = exp(sin(p2).sub(1.0));
+    const d2 = e2.mul(cos(p2)).mul(0.082).mul(macroFade);
+
+    const p3 = owPos.x.mul(-0.7771).add(owPos.y.mul(0.6293)).mul(0.195).add(t.mul(1.32)).add(warp.mul(1.05)).add(e1.mul(0.55)).add(2.71);
+    const e3 = exp(sin(p3).sub(1.0));
+    const d3 = e3.mul(cos(p3)).mul(0.088).mul(midFade);
+
+    const p4 = owPos.x.mul(-0.6691).add(owPos.y.mul(-0.7431)).mul(0.345).add(t.mul(1.74)).sub(warp.mul(0.92)).add(e2.mul(0.45)).add(0.94);
+    const e4 = exp(sin(p4).sub(1.0));
+    const d4 = e4.mul(cos(p4)).mul(0.072).mul(midFade);
+
+    const p5 = owPos.x.mul(0.3907).add(owPos.y.mul(-0.9205)).mul(0.78).add(t.mul(2.38)).add(warpB.mul(1.6)).add(e3.mul(0.35)).add(4.12);
+    const e5 = exp(sin(p5).sub(1.0));
+    const d5 = e5.mul(cos(p5)).mul(0.058).mul(detailFade);
+
+    const p6 = owPos.x.mul(0.9455).add(owPos.y.mul(-0.3256)).mul(1.68).add(t.mul(3.15)).sub(warpB.mul(1.3)).add(e4.mul(0.28)).add(5.05);
+    const e6 = exp(sin(p6).sub(1.0));
+    const d6 = e6.mul(cos(p6)).mul(0.044).mul(microFade);
+
+    // Cross-rotated 2-octave FBM wind ripple normal gradients (37° and 127°)
+    const r37 = vec2(
+      owPos.x.mul(0.7986).sub(owPos.y.mul(0.6018)),
+      owPos.x.mul(0.6018).add(owPos.y.mul(0.7986))
+    );
+    const r127 = vec2(
+      owPos.x.mul(-0.6018).sub(owPos.y.mul(0.7986)),
+      owPos.x.mul(0.7986).sub(owPos.y.mul(0.6018))
+    );
+    const nMid = oceanNoiseGrad(r37.mul(0.13).add(vec2(t.mul(0.22), t.mul(-0.14))));
+    const nFine = oceanNoiseGrad(r127.mul(0.36).add(vec2(t.mul(-0.34), t.mul(0.27))));
+
+    const nMidGx = nMid.y.mul(0.7986).add(nMid.z.mul(0.6018)).mul(0.095).mul(detailFade);
+    const nMidGz = nMid.y.mul(-0.6018).add(nMid.z.mul(0.7986)).mul(0.095).mul(detailFade);
+    const nFineGx = nFine.y.mul(-0.6018).add(nFine.z.mul(0.7986)).mul(0.072).mul(microFade);
+    const nFineGz = nFine.y.mul(-0.7986).add(nFine.z.mul(-0.6018)).mul(0.072).mul(microFade);
+
+    const slopeX = d1.mul(0.9511)
+      .add(d2.mul(0.2924))
+      .add(d3.mul(-0.7771))
+      .add(d4.mul(-0.6691))
+      .add(d5.mul(0.3907))
+      .add(d6.mul(0.9455))
+      .add(nMidGx)
+      .add(nFineGx);
+
+    const slopeZ = d1.mul(0.309)
+      .add(d2.mul(0.9563))
+      .add(d3.mul(0.6293))
+      .add(d4.mul(-0.7431))
+      .add(d5.mul(-0.9205))
+      .add(d6.mul(-0.3256))
+      .add(nMidGz)
+      .add(nFineGz);
 
     const worldNormal = normalize(vec3(slopeX.negate(), float(1.0), slopeZ.negate()));
 
-    const waveH = float(0.5).add(
-      w1
-        .mul(0.42)
-        .add(w2.mul(0.3))
-        .add(w3.mul(0.2).mul(midFade))
-        .add(w4.mul(0.08).mul(detailFade))
-        .mul(0.5)
+    const waveH = clamp(
+      e1.mul(0.3)
+        .add(e2.mul(0.25))
+        .add(e3.mul(0.2).mul(midFade))
+        .add(e4.mul(0.13).mul(midFade))
+        .add(e5.mul(0.07).mul(detailFade))
+        .add(nMid.x.mul(0.18).mul(detailFade))
+        .add(nFine.x.mul(0.08).mul(microFade)),
+      float(0.0),
+      float(1.0)
     );
 
-    const crest = smoothstep(0.71, 0.96, waveH).mul(float(0.42).add(midFade.mul(0.58)));
-    const foamBreakup = smoothstep(
-      0.26,
-      0.86,
-      float(0.5).add(sin(owPos.x.mul(0.24).sub(owPos.y.mul(0.19)).add(w3.mul(2.2))).mul(0.5))
+    // Broken open-water whitecap crest foam
+    const laceNoise = oceanValueNoise(
+      r127.mul(0.19).add(vec2(warpA.mul(2.4), t.mul(0.36)))
     );
-    const foam = crest.mul(float(0.32).add(foamBreakup.mul(0.68)));
+    const fineLace = oceanValueNoise(
+      r37.mul(0.55).sub(vec2(t.mul(0.45), warpB.mul(2.0)))
+    );
+    const crestMask = smoothstep(0.66, 0.94, waveH).mul(float(0.38).add(midFade.mul(0.62)));
+    const crestFoam = crestMask.mul(smoothstep(0.28, 0.82, laceNoise.mul(0.65).add(fineLace.mul(0.35))));
+
+    // Crisp shoreline / pier / warship hull foam contrast
+    const foam = crestFoam.toVar();
+    if (shoreFoamMaskNode) {
+      const shoreBreakup = smoothstep(
+        0.16,
+        0.78,
+        laceNoise.mul(0.55).add(fineLace.mul(0.45)).add(shoreFoamMaskNode.mul(0.38))
+      );
+      const shoreSurge = float(0.76).add(sin(t.mul(1.85).add(warpB.mul(5.2))).mul(0.24));
+      const shoreFoam = shoreFoamMaskNode.mul(shoreBreakup).mul(shoreSurge);
+      foam.assign(clamp(max(crestFoam, shoreFoam.mul(1.18)), float(0.0), float(1.0)));
+    }
 
     return {
       camDist,
@@ -700,81 +870,94 @@ export function createOceanNodeMaterial(params: {
       worldNormal,
       waveH,
       foam,
-      w3,
-      w4,
+      sparkleNoise: nFine.x,
+      midNoise: nMid.x,
+      detailFade,
     };
   };
 
-  // Multi-layer animated normal ripple (transformed cleanly from world space into view space)
+  // Multi-directional animated normal ripple (transformed cleanly from world space into view space)
   material.normalNode = Fn(() => {
     const { worldNormal } = computeWaveState();
     return normalize(transformNormalByViewMatrix(worldNormal, cameraViewMatrix));
   })();
 
-  // Albedo: deep ocean base + wave crest lift + broken whitecap foam
+  // Albedo: deep ocean trough + luminous sunlit wave crest + high-contrast whitecap/shore foam
   material.colorNode = Fn(() => {
     const { waveH, foam } = computeWaveState();
-    const shaded = mix(
-      uBaseColor.mul(0.86),
-      uBaseColor.mul(1.26).add(uniforms.uSheen.mul(0.08)),
-      smoothstep(0.34, 0.84, waveH)
-    );
-    const foamCol = mix(uniforms.uSheen, vec3(0.92, 0.96, 1.0), float(0.58));
-    return mix(shaded, foamCol, foam.mul(0.34));
+    const deepTint = uBaseColor.mul(0.74);
+    const crestTint = uBaseColor.mul(1.38).add(uniforms.uSheen.mul(0.11));
+    const shaded = mix(deepTint, crestTint, smoothstep(0.26, 0.84, waveH));
+    const foamCol = mix(uniforms.uSheen, vec3(0.95, 0.98, 1.0), float(0.68));
+    return mix(shaded, foamCol, foam.mul(0.68));
   })();
 
-  // Glossy liquid troughs transitioning to matte frothy whitecaps
+  // Glossy liquid troughs transitioning to matte frothy foam + distance roughness softening
   material.roughnessNode = Fn(() => {
-    const { foam, waveH } = computeWaveState();
-    const waveRgh = float(baseRoughness).add(smoothstep(0.2, 0.85, waveH).mul(0.05));
-    return clamp(mix(waveRgh, float(0.68), foam.mul(0.72)), float(0.06), float(0.78));
+    const { camDist, foam, waveH } = computeWaveState();
+    const distRgh = smoothstep(450.0, 3400.0, camDist).mul(0.14);
+    const waveRgh = float(baseRoughness).add(smoothstep(0.2, 0.88, waveH).mul(0.05)).add(distRgh);
+    return clamp(mix(waveRgh, float(0.74), foam.mul(0.8)), float(0.055), float(0.84));
   })();
 
-  // Schlick Fresnel horizon/sky reflection + backlit SSS crest glow + GGX solar/lunar glitter ribbon
+  // Schlick Fresnel sky zenith/mid/horizon reflection + backlit SSS + dual-lobe GGX solar/lunar glints
   material.emissiveNode = Fn(() => {
-    const { camDist, viewDirW, worldNormal, waveH, foam, w3, w4 } = computeWaveState();
+    const { camDist, viewDirW, worldNormal, waveH, foam, sparkleNoise, midNoise, detailFade } =
+      computeWaveState();
 
     const ndotv = clamp(dot(worldNormal, viewDirW), float(0.0), float(1.0));
     const om = float(1.0).sub(ndotv);
     const om2 = om.mul(om);
     const fresnel = float(0.02).add(om2.mul(om2).mul(om).mul(0.98));
 
-    // Grazing sky & horizon reflection
-    const skyRefl = mix(uniforms.uSheen, uniforms.uHorizonColor, om2);
+    // Reflect view vector across wave normal for realistic sky gradient reflection
+    const reflDir = reflect(viewDirW.negate(), worldNormal);
+    const reflElev = clamp(reflDir.y, float(0.0), float(1.0));
+    const upperSky = mix(uniforms.uSheen, uniforms.uZenithColor, smoothstep(0.18, 0.72, reflElev));
+    const skyRefl = mix(uniforms.uHorizonColor, upperSky, smoothstep(0.0, 0.34, reflElev));
     const reflEnergy = skyRefl.mul(
-      clamp(fresnel.mul(uniforms.uFresnelStrength).mul(0.72), float(0.0), float(0.78))
-        .mul(float(1.0).sub(foam.mul(0.45)))
+      clamp(fresnel.mul(uniforms.uFresnelStrength).mul(0.86), float(0.0), float(0.84))
+        .mul(float(1.0).sub(foam.mul(0.58)))
     );
 
     // Subtle sunlit subsurface scattering through thin wave crests
     const sunDir = normalize(uniforms.uSunDir);
     const sunAbove = smoothstep(-0.02, 0.08, sunDir.y);
-    const backlit = pow(clamp(dot(viewDirW, sunDir.negate()), float(0.0), float(1.0)), float(3.0));
+    const backlit = pow(clamp(dot(viewDirW, sunDir.negate()), float(0.0), float(1.0)), float(3.2));
     const sss = uBaseColor.rgb
-      .add(vec3(0.04, 0.14, 0.15))
+      .add(vec3(0.03, 0.16, 0.17))
       .mul(backlit)
-      .mul(smoothstep(0.48, 0.92, waveH))
+      .mul(smoothstep(0.42, 0.9, waveH))
       .mul(sunAbove)
-      .mul(0.24);
+      .mul(0.28);
 
-    // Dual-lobe GGX tight wave glitter + broad solar reflection ribbon
+    // Dual-lobe GGX micro-glint + medium wave glint + broad solar/lunar ribbon
     const halfVec = normalize(sunDir.add(viewDirW));
     const ndoth = max(dot(worldNormal, halfVec), float(0.0));
     const ndotl = max(dot(worldNormal, sunDir), float(0.0));
 
-    const aTight = float(0.042);
-    const a2Tight = aTight.mul(aTight);
-    const dTight = ndoth.mul(ndoth).mul(a2Tight.sub(1.0)).add(1.0);
-    const ggxTight = a2Tight.div(max(dTight.mul(dTight).mul(3.14159), float(0.0004)));
+    const aMicro = float(0.026);
+    const a2Micro = aMicro.mul(aMicro);
+    const dMicro = ndoth.mul(ndoth).mul(a2Micro.sub(1.0)).add(1.0);
+    const ggxMicro = a2Micro.div(max(dMicro.mul(dMicro).mul(3.14159), float(0.0002)));
 
-    const broadGlint = pow(max(ndoth, float(0.0001)), float(34.0)).mul(0.42);
-    const sparkleMask = float(0.72).add(smoothstep(0.2, 0.95, w4.mul(w3).add(0.5)).mul(0.55));
-    const specEnergy = min(ggxTight.mul(0.03), float(2.8))
+    const aMid = float(0.088);
+    const a2Mid = aMid.mul(aMid);
+    const dMid = ndoth.mul(ndoth).mul(a2Mid.sub(1.0)).add(1.0);
+    const ggxMid = a2Mid.div(max(dMid.mul(dMid).mul(3.14159), float(0.0004)));
+
+    const broadGlint = pow(max(ndoth, float(0.0001)), float(28.0)).mul(0.32);
+    const sparkleMask = float(0.52).add(
+      smoothstep(0.32, 0.92, sparkleNoise.mul(0.62).add(midNoise.mul(0.38))).mul(1.05).mul(float(0.35).add(detailFade.mul(0.65)))
+    );
+    const specEnergy = min(ggxMicro.mul(0.024), float(3.4))
       .mul(sparkleMask)
+      .add(min(ggxMid.mul(0.045), float(1.4)))
       .add(broadGlint)
-      .mul(float(0.25).add(fresnel.mul(0.75)))
-      .mul(float(0.35).add(ndotl.mul(0.65)));
-    const distSpecFade = float(1.0).sub(smoothstep(1600.0, 4200.0, camDist).mul(0.52));
+      .mul(float(0.22).add(fresnel.mul(0.78)))
+      .mul(float(0.3).add(ndotl.mul(0.7)))
+      .mul(float(1.0).sub(foam.mul(0.62)));
+    const distSpecFade = float(1.0).sub(smoothstep(1800.0, 4800.0, camDist).mul(0.5));
 
     const sunGlitter = uniforms.uSunColor.mul(
       specEnergy.mul(uniforms.uSunSpecStrength).mul(sunAbove).mul(distSpecFade)
@@ -794,4 +977,344 @@ export function createOceanNodeMaterial(params: {
       updateOceanUniformSet(uniforms, next);
     },
   };
+}
+
+// ============================================================================
+// TSL Height-Aware Atmospheric Fog Node (WebGPU + WebGL 2)
+// ============================================================================
+
+export interface AtmosphericFogOptions {
+  color: THREE.Color;
+  sunColor: THREE.Color;
+  sunDir: THREE.Vector3;
+  density: number;
+  startDist: number;
+  heightFalloff: number;
+  heightWeight: number;
+  mistHeight: number;
+  mistStrength: number;
+  maxOpacity: number;
+  sunScatter: number;
+}
+
+export interface AtmosphericFogHandle {
+  fogNode: Node<'vec4'>;
+  update: (opts: Partial<AtmosphericFogOptions>) => void;
+}
+
+export function createAtmosphericFogNode(
+  initial: AtmosphericFogOptions
+): AtmosphericFogHandle {
+  const uFogColor = uniform(initial.color.clone());
+  const uSunColor = uniform(initial.sunColor.clone());
+  const uSunDir = uniform(initial.sunDir.clone().normalize());
+  const uDensity = uniform(initial.density);
+  const uStartDist = uniform(initial.startDist);
+  const uHeightFalloff = uniform(initial.heightFalloff);
+  const uHeightWeight = uniform(initial.heightWeight);
+  const uMistHeight = uniform(initial.mistHeight);
+  const uMistStrength = uniform(initial.mistStrength);
+  const uMaxOpacity = uniform(initial.maxOpacity);
+  const uSunScatter = uniform(initial.sunScatter);
+
+  const fogFactor = Fn(() => {
+    const viewVec = positionWorld.sub(cameraPosition);
+    const dist = length(viewVec);
+    const rayDir = viewVec.div(max(dist, float(0.001)));
+    const effDist = max(dist.sub(uStartDist), float(0.0));
+    const rayAvgY = max(float(0.0), mix(cameraPosition.y, positionWorld.y, float(0.62)));
+    const altAtten = mix(float(1.0), exp(rayAvgY.negate().mul(uHeightFalloff)), uHeightWeight);
+    const lowMist = exp(max(positionWorld.y, float(0.0)).negate().div(max(uMistHeight, float(1.0)))).mul(uMistStrength);
+    const downClarity = mix(float(0.76), float(1.0), smoothstep(-0.65, -0.05, rayDir.y));
+    const opticalDepth = effDist.mul(uDensity).mul(altAtten.add(lowMist)).mul(downClarity);
+    const densityCurve = float(1.0).sub(exp(opticalDepth.negate().sub(opticalDepth.mul(opticalDepth).mul(0.18))));
+    return min(clamp(densityCurve, float(0.0), float(1.0)), uMaxOpacity);
+  })();
+
+  const fogColorNode = Fn(() => {
+    const viewVec = positionWorld.sub(cameraPosition);
+    const dist = length(viewVec);
+    const rayDir = viewVec.div(max(dist, float(0.001)));
+    const sunAmt = pow(max(dot(rayDir, normalize(uSunDir)), float(0.0)), float(4.5))
+      .mul(uSunScatter)
+      .mul(smoothstep(-0.15, 0.15, rayDir.y));
+    return mix(uFogColor, uSunColor, clamp(sunAmt, float(0.0), float(0.55)));
+  })();
+
+  const fogNode = fog(fogColorNode, fogFactor);
+
+  return {
+    fogNode,
+    update: (opts: Partial<AtmosphericFogOptions>) => {
+      if (opts.color !== undefined) uFogColor.value.copy(opts.color);
+      if (opts.sunColor !== undefined) uSunColor.value.copy(opts.sunColor);
+      if (opts.sunDir !== undefined) uSunDir.value.copy(opts.sunDir).normalize();
+      if (opts.density !== undefined) uDensity.value = opts.density;
+      if (opts.startDist !== undefined) uStartDist.value = opts.startDist;
+      if (opts.heightFalloff !== undefined) uHeightFalloff.value = opts.heightFalloff;
+      if (opts.heightWeight !== undefined) uHeightWeight.value = opts.heightWeight;
+      if (opts.mistHeight !== undefined) uMistHeight.value = opts.mistHeight;
+      if (opts.mistStrength !== undefined) uMistStrength.value = opts.mistStrength;
+      if (opts.maxOpacity !== undefined) uMaxOpacity.value = opts.maxOpacity;
+      if (opts.sunScatter !== undefined) uSunScatter.value = opts.sunScatter;
+    },
+  };
+}
+
+// ============================================================================
+// TSL Multi-Scale Procedural Ground & Concrete Material (WebGPU + WebGL 2)
+// ============================================================================
+
+export type GroundArchetype =
+  | 'desert'
+  | 'arid_valley'
+  | 'alpine_rock'
+  | 'port_concrete'
+  | 'runway_asphalt';
+
+export interface MultiScaleGroundOptions {
+  archetype: GroundArchetype;
+  baseColor?: THREE.ColorRepresentation;
+  map?: THREE.Texture;
+  baseRepeat?: number;
+  roughness?: number;
+  metalness?: number;
+  vertexColors?: boolean;
+  preserveMapUv?: boolean;
+}
+
+export function createMultiScaleGroundMaterial(
+  options: MultiScaleGroundOptions
+): MeshStandardNodeMaterial {
+  const { archetype, map, preserveMapUv = false, vertexColors = false } = options;
+  const defaultColor =
+    options.baseColor !== undefined
+      ? options.baseColor
+      : map
+        ? 0xffffff
+        : archetype === 'desert'
+          ? 0xc4a472
+          : archetype === 'arid_valley'
+            ? 0x87775f
+            : archetype === 'alpine_rock'
+              ? 0xbdb9b2
+              : archetype === 'runway_asphalt'
+                ? 0x33363c
+                : 0x6f7378;
+  const baseRgh =
+    options.roughness ??
+    (archetype === 'desert' || archetype === 'arid_valley' || archetype === 'alpine_rock'
+      ? 0.95
+      : archetype === 'runway_asphalt'
+        ? 0.84
+        : 0.86);
+
+  const uBaseColor = uniform(new THREE.Color(defaultColor));
+  const uvScaleBase =
+    options.baseRepeat !== undefined
+      ? 1.0 / Math.max(options.baseRepeat, 0.5)
+      : archetype === 'port_concrete'
+        ? 1.0 / 28.0
+        : archetype === 'desert'
+          ? 1.0 / 32.0
+          : 1.0 / 42.0;
+
+  const material = new MeshStandardNodeMaterial({
+    color: defaultColor,
+    roughness: baseRgh,
+    metalness: options.metalness ?? (archetype === 'port_concrete' ? 0.06 : archetype === 'runway_asphalt' ? 0.08 : 0.02),
+    vertexColors,
+  });
+
+  const evalDetail = () => {
+    const wp = positionWorld.xz;
+    const camDist = length(cameraPosition.sub(positionWorld));
+    const nearFade = float(1.0).sub(smoothstep(22.0, 240.0, camDist));
+    const midFade = float(1.0).sub(smoothstep(140.0, 1100.0, camDist));
+
+    // Macro domain-warped variation (breaks tiling across hundreds of meters)
+    const m1 = oceanNoiseGrad(wp.mul(0.0085).add(vec2(3.1, -5.7)));
+    const m2 = oceanNoiseGrad(wp.mul(0.028).add(vec2(m1.x.mul(1.8), -9.2)));
+    const macro = m1.x.mul(0.62).add(m2.x.mul(0.38));
+
+    // Fine world-space gravel/sand/asphalt grain (sharp at 10m-150m altitude)
+    const fMid = oceanNoiseGrad(wp.mul(0.42).add(vec2(17.3, 4.9)));
+    const fNear = oceanNoiseGrad(wp.mul(1.75).add(vec2(-8.1, 21.6)));
+    const fUltra = oceanNoiseGrad(wp.mul(2.65).add(vec2(29.4, -14.2)));
+
+    // Wind streaks / strata / concrete wear patches
+    let streakVal: Node<'float'>;
+    let patchColorLow: Node<'vec3'>;
+    let patchColorHigh: Node<'vec3'>;
+    let normalGain = 0.24;
+    let rghMin = 0.84;
+    let rghMax = 0.98;
+    let microWeight = 0.14;
+
+    if (archetype === 'desert') {
+      const rippleUv = vec2(wp.x.mul(0.065).add(wp.y.mul(0.022)).add(m1.x.mul(3.4)), wp.y.mul(0.04));
+      streakVal = sin(rippleUv.x.mul(6.28318)).mul(0.5).add(0.5);
+      patchColorLow = vec3(0.76, 0.67, 0.56);
+      patchColorHigh = vec3(1.16, 1.11, 1.02);
+      normalGain = 0.26;
+      rghMin = 0.86;
+      rghMax = 0.98;
+      microWeight = 0.16;
+    } else if (archetype === 'arid_valley') {
+      const strataUv = positionWorld.y.mul(0.22).add(m1.x.mul(3.2));
+      streakVal = sin(strataUv).mul(0.5).add(0.5);
+      patchColorLow = vec3(0.76, 0.72, 0.66);
+      patchColorHigh = vec3(1.15, 1.09, 0.98);
+      normalGain = 0.28;
+      rghMin = 0.86;
+      rghMax = 0.98;
+      microWeight = 0.18;
+    } else if (archetype === 'alpine_rock') {
+      const strataUv = positionWorld.y.mul(0.18).add(m2.x.mul(2.8));
+      streakVal = sin(strataUv).mul(0.5).add(0.5);
+      patchColorLow = vec3(0.74, 0.73, 0.71);
+      patchColorHigh = vec3(1.14, 1.12, 1.08);
+      normalGain = 0.34;
+      rghMin = 0.84;
+      rghMax = 0.98;
+      microWeight = 0.18;
+    } else if (archetype === 'runway_asphalt') {
+      streakVal = oceanValueNoise(vec2(wp.x.mul(0.09), wp.y.mul(0.014)).add(vec2(4.2, -1.7)));
+      patchColorLow = vec3(0.76, 0.77, 0.79);
+      patchColorHigh = vec3(1.18, 1.16, 1.14);
+      normalGain = 0.20;
+      rghMin = 0.66;
+      rghMax = 0.90;
+      microWeight = 0.16;
+    } else {
+      // port_concrete: weathered damp/oily patches + salt efflorescence + crisp aggregate
+      streakVal = oceanValueNoise(wp.mul(0.055).add(vec2(11.3, -6.4)));
+      patchColorLow = vec3(0.72, 0.74, 0.76);
+      patchColorHigh = vec3(1.18, 1.16, 1.12);
+      normalGain = 0.22;
+      rghMin = 0.62;
+      rghMax = 0.93;
+      microWeight = 0.17;
+    }
+
+    const grainFine = fNear.x.mul(0.6).add(fUltra.x.mul(0.4)).sub(0.5).mul(nearFade);
+    const grainMid = fMid.x.sub(0.5).mul(midFade);
+
+    const slopeX = m2.y
+      .mul(0.18)
+      .add(fMid.y.mul(0.45).mul(midFade))
+      .add(fNear.y.mul(0.65).mul(nearFade))
+      .add(fUltra.y.mul(0.32).mul(nearFade))
+      .mul(normalGain);
+    const slopeZ = m2.z
+      .mul(0.18)
+      .add(fMid.z.mul(0.45).mul(midFade))
+      .add(fNear.z.mul(0.65).mul(nearFade))
+      .add(fUltra.z.mul(0.32).mul(nearFade))
+      .mul(normalGain);
+
+    return {
+      wp,
+      macro,
+      streakVal,
+      patchColorLow,
+      patchColorHigh,
+      grainFine,
+      grainMid,
+      slopeX,
+      slopeZ,
+      rghMin,
+      rghMax,
+      microWeight,
+      m2Val: m2.x,
+    };
+  };
+
+  material.colorNode = Fn(() => {
+    const {
+      wp,
+      macro,
+      streakVal,
+      patchColorLow,
+      patchColorHigh,
+      grainFine,
+      grainMid,
+      microWeight,
+    } = evalDetail();
+
+    const baseSample = vec3(1.0, 1.0, 1.0).toVar();
+    if (map) {
+      if (preserveMapUv) {
+        baseSample.assign(texture(map, uv()).rgb);
+      } else {
+        // Dual-angle hash-offset stochastic-style texture blend completely kills tiling repeats
+        const uv0 = wp.mul(uvScaleBase);
+        const rotUv = vec2(
+          wp.x.mul(0.7986).sub(wp.y.mul(0.6018)),
+          wp.x.mul(0.6018).add(wp.y.mul(0.7986))
+        )
+          .mul(uvScaleBase * 0.39)
+          .add(vec2(0.37, 0.71));
+        const t0 = texture(map, uv0).rgb;
+        const t1 = texture(map, rotUv).rgb;
+        baseSample.assign(mix(t0, t1, smoothstep(0.28, 0.72, macro)));
+      }
+    }
+
+    const patchTint = mix(
+      patchColorLow,
+      patchColorHigh,
+      clamp(macro.mul(0.72).add(streakVal.mul(0.28)), float(0.0), float(1.0))
+    );
+    const grainFactor = float(1.0)
+      .add(grainMid.mul(microWeight * 1.15))
+      .add(grainFine.mul(microWeight * 1.55));
+    return max(uBaseColor.rgb.mul(baseSample).mul(patchTint).mul(grainFactor), vec3(0.0, 0.0, 0.0));
+  })();
+
+  material.normalNode = Fn(() => {
+    const { slopeX, slopeZ } = evalDetail();
+    const nW = normalize(normalWorldGeometry.add(vec3(slopeX.negate(), float(0.0), slopeZ.negate())));
+    return normalize(transformNormalByViewMatrix(nW, cameraViewMatrix));
+  })();
+
+  material.roughnessNode = Fn(() => {
+    const { macro, m2Val, grainFine, rghMin, rghMax } = evalDetail();
+    const base = mix(float(rghMin), float(rghMax), clamp(macro.mul(0.6).add(m2Val.mul(0.4)), float(0.0), float(1.0)));
+    return clamp(base.add(grainFine.mul(0.1)), float(rghMin), float(rghMax));
+  })();
+
+  return material;
+}
+
+// ============================================================================
+// TSL Night HDR Emissive & Light Pool Materials (0 PointLights)
+// ============================================================================
+
+export function createNightEmissiveInstancedMaterial(
+  uNightScale: UniformNode<'float'>
+): MeshStandardNodeMaterial {
+  const mat = new MeshStandardNodeMaterial({
+    color: 0x1a2028,
+    roughness: 0.42,
+    metalness: 0.35,
+  });
+  mat.emissiveNode = instanceColor.mul(uNightScale);
+  return mat;
+}
+
+export function createNightLightPoolMaterial(
+  uNightScale: UniformNode<'float'>
+): MeshBasicNodeMaterial {
+  const mat = new MeshBasicNodeMaterial({
+    color: 0xffffff,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: true,
+  });
+  const radial = pow(max(float(0.0), float(1.0).sub(length(uv().mul(2.0).sub(1.0)))), float(2.3));
+  mat.colorNode = instanceColor.mul(radial).mul(uNightScale).mul(0.38);
+  mat.opacityNode = radial.mul(uNightScale);
+  return mat;
 }
