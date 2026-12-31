@@ -13,6 +13,7 @@ import {
   type GameSettings,
   type LightingPreset,
   type MapSource,
+  type RendererBackendKind,
   type ReplayExportFormat,
   type ReplayExportFps,
   type ReplayExportRange,
@@ -112,6 +113,12 @@ function loadSettings(): GameSettings {
         typeof parsed.bloomEnabled === 'boolean'
           ? parsed.bloomEnabled
           : d.bloomEnabled,
+      aoEnabled:
+        typeof parsed.aoEnabled === 'boolean' ? parsed.aoEnabled : d.aoEnabled,
+      motionBlurEnabled:
+        typeof parsed.motionBlurEnabled === 'boolean'
+          ? parsed.motionBlurEnabled
+          : d.motionBlurEnabled,
       fogDensity: clampNumber(parsed.fogDensity, 0, 1, d.fogDensity),
       drawDistance: clampNumber(parsed.drawDistance, 200, 1200, d.drawDistance),
       fov: clampNumber(parsed.fov, 85, 120, d.fov),
@@ -208,6 +215,15 @@ export function App(): React.ReactElement {
     peakMach: 0,
   });
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [initProgress, setInitProgress] = useState<{
+    stage: string;
+    progress: number;
+  }>({
+    stage: 'Grafik motoru başlatılıyor…',
+    progress: 8,
+  });
+  const [rendererBackend, setRendererBackend] =
+    useState<RendererBackendKind | null>(null);
   const [initError, setInitError] = useState<string | null>(null);
   const [isMapLoading, setIsMapLoading] = useState<boolean>(false);
   const [mapLoadingText, setMapLoadingText] = useState<string>('');
@@ -219,7 +235,7 @@ export function App(): React.ReactElement {
     subtitle?: string;
   }>({
     visible: false,
-    stage: 'Ses motoru hazırlanıyor…',
+    stage: 'Grafik motoru başlatılıyor…',
     progress: 0,
   });
 
@@ -303,6 +319,10 @@ export function App(): React.ReactElement {
         setSettings(next);
         saveSettings(next);
       },
+      onBackendReady: (backend: RendererBackendKind) => {
+        if (cancelled) return;
+        setRendererBackend(backend);
+      },
       onRestart: () => {
         if (cancelled) return;
         setFlightStats({ peakSpeedKmh: 0, maxAltitudeM: 0, maxG: 1.0, peakMach: 0 });
@@ -313,9 +333,13 @@ export function App(): React.ReactElement {
     setInputManager(engine.getInputManager());
 
     engine
-      .init()
+      .init((stage: string, progress: number) => {
+        if (cancelled) return;
+        setInitProgress({ stage, progress });
+      })
       .then(() => {
         if (cancelled) return;
+        setRendererBackend(engine.getRendererBackend());
         engine.setDifficulty(
           initialSettingsRef.current.difficulty ?? 'realistic'
         );
@@ -417,7 +441,7 @@ export function App(): React.ReactElement {
       engine.setDifficulty(difficulty);
       setLaunchLoading({
         visible: true,
-        stage: 'Ses motoru hazırlanıyor…',
+        stage: 'Grafik motoru başlatılıyor…',
         progress: 5,
       });
       try {
@@ -555,25 +579,13 @@ export function App(): React.ReactElement {
       {/* Three.js Canvas Host */}
       <div ref={canvasHostRef} className="absolute inset-0" />
 
-      {/* Initialization Loading Overlay */}
-      {isLoading && (
-        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#0a0d12]/94">
-          <div className="flex flex-col items-center gap-4 px-8 py-7 rounded-[3px] bg-[#0c0f14]/96 border border-[#262e38] shadow-2xl">
-            <div className="relative h-10 w-10">
-              <div className="absolute inset-0 rounded-full border-2 border-[#262e38]" />
-              <div className="absolute inset-0 rounded-full border-2 border-t-[#e5951a] animate-spin" />
-            </div>
-            <div className="text-center space-y-1">
-              <div className="font-mono text-xs tracking-[0.25em] uppercase text-zinc-100">
-                FLIGHT SIMULATOR YÜKLENİYOR
-              </div>
-              <div className="text-xs text-zinc-400">
-                Fizik motoru ve 3D sahne hazırlanıyor...
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Initialization Loading Overlay (uses unified LoadingOverlay with GPU init stage) */}
+      <LoadingOverlay
+        visible={isLoading}
+        stage={initProgress.stage}
+        progress={initProgress.progress}
+        rendererBackend={rendererBackend}
+      />
 
       {/* Map Loading Overlay (preset switch or custom GLB/FBX/OBJ load) */}
       {!isLoading && isMapLoading && !launchLoading.visible && (
@@ -630,6 +642,7 @@ export function App(): React.ReactElement {
           droneModelError={droneModelError}
           onUploadDroneModel={handleUploadDroneModel}
           onResetDroneModel={handleResetDroneModel}
+          rendererBackend={rendererBackend ?? telemetry.rendererBackend ?? null}
         />
       )}
 
@@ -683,6 +696,7 @@ export function App(): React.ReactElement {
         stage={launchLoading.stage}
         progress={launchLoading.progress}
         subtitle={launchLoading.subtitle}
+        rendererBackend={rendererBackend ?? telemetry.rendererBackend ?? null}
       />
       <OrientationGuard />
     </div>

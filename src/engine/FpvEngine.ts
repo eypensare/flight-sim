@@ -1,12 +1,16 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  PMREMGenerator,
+  WebGPURenderer,
+  type CubeRenderTarget,
+} from 'three/webgpu';
 
 import { loadMap as loadMapAsset } from './MapLoader';
+import {
+  createSkyDomeMaterial,
+  getAtmospherePreset,
+  type TslSkyMaterialHandle,
+} from './CityBuilder';
 import { createDroneModel, type DroneModelHandle } from './DroneModelLoader';
 import { InputManager, type ControlInput } from './InputManager';
 import { AudioEngine, type WeaponSoundType } from './AudioEngine';
@@ -28,7 +32,10 @@ import {
   resolveSupportedMp4Preset,
 } from './ReplayMp4Exporter';
 import { renderHudToCanvas } from './ReplayHudRenderer';
-import { TacticalPostShader } from './TacticalShaders';
+import {
+  createTacticalRenderPipeline,
+  type TacticalRenderPipelineHandle,
+} from './TacticalShaders';
 import { detectTouchDevice, triggerHaptic } from '../ui/OrientationGuard';
 import {
   AIRCRAFT_CATALOG,
@@ -49,6 +56,7 @@ import {
   type MapSource,
   type MapVisualSettings,
   type PlatformCategory,
+  type RendererBackendKind,
   type ReplayExportFormat,
   type ReplayExportFps,
   type ReplayExportPreset,
@@ -100,11 +108,67 @@ const LIGHTING_BANNERS: Record<LightingPreset, string> = {
 };
 
 const ENV_INTENSITY_BY_PRESET: Record<LightingPreset, number> = {
-  daylight: 0.9,
-  overcast: 1.0,
-  sunset: 0.55,
-  night: 0.25,
+  daylight: 0.78,
+  overcast: 0.86,
+  sunset: 0.72,
+  night: 0.38,
 };
+
+const AGX_PRESET_EXPOSURE_SCALE: Record<LightingPreset, number> = {
+  daylight: 0.92,
+  overcast: 0.96,
+  sunset: 1.05,
+  night: 1.18,
+};
+
+const AIRCRAFT_GLASS_RE = /glass|windshield|visor|cockpit.*glass/i;
+const AIRCRAFT_CANOPY_RE = /canopy/i;
+const AIRCRAFT_METAL_RE = /nozzle|exhaust|metal|steel|titanium|chrome|gun|barrel|intake_lip|gear|strut|actuator|afterburner/i;
+
+interface WebGPUAdapterLike {
+  isFallbackAdapter?: boolean;
+  info?: { isFallbackAdapter?: boolean };
+}
+
+interface NavigatorGpuLike {
+  requestAdapter?: (options?: { powerPreference?: string }) => Promise<WebGPUAdapterLike | null>;
+}
+
+async function detectShouldForceWebGL(): Promise<{ forceWebGL: boolean; reason: string }> {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('webgl')) {
+      const val = (params.get('webgl') ?? '').toLowerCase();
+      if (val !== '0' && val !== 'false') {
+        return { forceWebGL: true, reason: 'URL ?webgl parameter' };
+      }
+    }
+  }
+
+  if (typeof navigator === 'undefined' || !('gpu' in navigator)) {
+    return { forceWebGL: true, reason: 'navigator.gpu unavailable' };
+  }
+
+  const gpu = (navigator as Navigator & { gpu?: NavigatorGpuLike }).gpu;
+  if (!gpu || typeof gpu.requestAdapter !== 'function') {
+    return { forceWebGL: true, reason: 'navigator.gpu.requestAdapter unavailable' };
+  }
+
+  try {
+    const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) {
+      return { forceWebGL: true, reason: 'No WebGPU hardware adapter found' };
+    }
+    const isFallback =
+      adapter.isFallbackAdapter === true || adapter.info?.isFallbackAdapter === true;
+    if (isFallback) {
+      return { forceWebGL: true, reason: 'WebGPU software fallback adapter detected' };
+    }
+    return { forceWebGL: false, reason: 'WebGPU hardware adapter ready' };
+  } catch {
+    return { forceWebGL: true, reason: 'WebGPU adapter probe failed' };
+  }
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -140,17 +204,22 @@ export class FpvEngine {
 
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
-  private renderer: THREE.WebGLRenderer;
-  private composer: EffectComposer | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
-  private lensPass: ShaderPass | null = null;
+  private renderer: WebGPURenderer | null = null;
+  private rendererInitPromise: Promise<void> | null = null;
+  private rendererBackend: RendererBackendKind = 'webgl2';
+  private renderPipeline: TacticalRenderPipelineHandle | null = null;
 
-  // IBL Environment (PMREM)
-  private pmremGenerator: THREE.PMREMGenerator | null = null;
-  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  // Sky HDR IBL Environment (PMREM from active atmosphere sky dome)
+  private pmremGenerator: PMREMGenerator | null = null;
+  private envRenderTarget: CubeRenderTarget | null = null;
+  private skyIblScene: THREE.Scene | null = null;
+  private skyIblGeo: THREE.SphereGeometry | null = null;
+  private skyIblHandle: TslSkyMaterialHandle | null = null;
+  private lastIblPreset: LightingPreset | null = null;
 
   // 3D Drone Airframe Model
   private droneModel: DroneModelHandle | null = null;
+  private calibratedAircraftMats = new WeakSet<THREE.Material>();
   private cockpitOrigMeshVisible = new WeakMap<THREE.Object3D, boolean>();
   private cockpitOrigMatState = new WeakMap<
     THREE.Material,
@@ -233,6 +302,7 @@ export class FpvEngine {
   private casStrength = 0;
   private motionBlurLevel = 0;
   private motionBlurEnabled = true;
+  private aoEnabled = true;
 
   // Dynamic Resolution Scaling (DRS) hysteresis state
   private drsScale = 1.0;
@@ -320,7 +390,14 @@ export class FpvEngine {
   ) {
     this.container = container;
     this.difficulty = initialSettings.difficulty === 'easy' ? 'easy' : 'realistic';
-    this.settings = { ...initialSettings, difficulty: this.difficulty };
+    this.settings = {
+      ...initialSettings,
+      difficulty: this.difficulty,
+      aoEnabled: initialSettings.aoEnabled ?? true,
+      motionBlurEnabled: initialSettings.motionBlurEnabled ?? true,
+    };
+    this.aoEnabled = this.settings.aoEnabled;
+    this.motionBlurEnabled = this.settings.motionBlurEnabled;
     this.callbacks = callbacks;
     this.currentFov = clamp(this.settings.fov, 85, 120);
 
@@ -331,29 +408,6 @@ export class FpvEngine {
     const farDist = clamp(this.settings.drawDistance, 200, 1400);
 
     this.camera = new THREE.PerspectiveCamera(this.currentFov, width / height, CAMERA_NEAR, farDist);
-
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
-    });
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = clamp(this.settings.exposure ?? 1.15, 0.5, 2.2);
-    this.renderer.shadowMap.enabled = this.settings.shadowsEnabled;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(width, height);
-    this.renderer.domElement.style.display = 'block';
-    this.renderer.domElement.style.width = '100%';
-    this.renderer.domElement.style.height = '100%';
-
-    this.container.appendChild(this.renderer.domElement);
-
-    // Setup PMREM IBL Environment
-    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.envRenderTarget = this.pmremGenerator.fromScene(roomEnv, 0.04);
-    roomEnv.dispose();
-    this.scene.environment = this.envRenderTarget.texture;
 
     // Setup FPV Night Headlight (SpotLight mounted on drone nose)
     this.headlight = new THREE.SpotLight(0xe8f4ff, 65, 150, Math.PI / 4.8, 0.45, 1.35);
@@ -375,10 +429,223 @@ export class FpvEngine {
     this.sihaHologram = new SihaHologramArrow(this.scene);
     this.ballistics = new BallisticsManager(this.scene, this.physics, this.kamikaze);
 
-    this.setupPostProcessing(width, height);
-    this.applyVisualSettings();
-
     this.boundResize = this.handleResize.bind(this);
+  }
+
+  public getRendererBackend(): RendererBackendKind {
+    return this.rendererBackend;
+  }
+
+  private computeAgxExposure(): number {
+    const preset = this.settings.lightingPreset ?? 'daylight';
+    const scale = AGX_PRESET_EXPOSURE_SCALE[preset] ?? 1.0;
+    return clamp((this.settings.exposure ?? 1.15) * scale, 0.45, 2.5);
+  }
+
+  private getMaxTextureSize(): number {
+    if (!this.renderer) return 4096;
+    const backend = this.renderer.backend as {
+      isWebGPUBackend?: boolean;
+      device?: { limits?: { maxTextureDimension2D?: number } };
+      gl?: WebGL2RenderingContext;
+    };
+    if (backend.isWebGPUBackend) {
+      return backend.device?.limits?.maxTextureDimension2D ?? 8192;
+    }
+    if (backend.gl) {
+      const glMax = backend.gl.getParameter(backend.gl.MAX_TEXTURE_SIZE);
+      if (typeof glMax === 'number' && glMax > 0) return glMax;
+    }
+    return 4096;
+  }
+
+  private async ensureRendererInitialized(
+    onProgress?: (stage: string, progress: number) => void
+  ): Promise<void> {
+    if (this.renderer && this.renderer.hasInitialized()) {
+      return;
+    }
+    if (this.rendererInitPromise) {
+      await this.rendererInitPromise;
+      return;
+    }
+
+    this.rendererInitPromise = (async () => {
+      onProgress?.('Grafik motoru başlatılıyor…', 10);
+
+      const width = Math.max(this.container.clientWidth, window.innerWidth, 1);
+      const height = Math.max(this.container.clientHeight, window.innerHeight, 1);
+      const probe = await detectShouldForceWebGL();
+
+      const createAndInit = async (forceWebGL: boolean): Promise<WebGPURenderer> => {
+        const nextRenderer = new WebGPURenderer({
+          antialias: true,
+          powerPreference: 'high-performance',
+          forceWebGL,
+        });
+        nextRenderer.toneMapping = THREE.AgXToneMapping;
+        nextRenderer.toneMappingExposure = this.computeAgxExposure();
+        nextRenderer.shadowMap.enabled = this.settings.shadowsEnabled;
+        nextRenderer.shadowMap.type = THREE.PCFShadowMap;
+        nextRenderer.setSize(width, height);
+        nextRenderer.domElement.style.display = 'block';
+        nextRenderer.domElement.style.width = '100%';
+        nextRenderer.domElement.style.height = '100%';
+        await nextRenderer.init();
+        return nextRenderer;
+      };
+
+      let renderer: WebGPURenderer;
+      let usedForceWebGL = probe.forceWebGL;
+      try {
+        renderer = await createAndInit(probe.forceWebGL);
+      } catch (err) {
+        if (probe.forceWebGL) {
+          throw err;
+        }
+        console.warn('[FpvEngine] WebGPU init failed, falling back to WebGL 2:', err);
+        usedForceWebGL = true;
+        renderer = await createAndInit(true);
+      }
+
+      if (this.disposed) {
+        void renderer.dispose();
+        return;
+      }
+
+      this.renderer = renderer;
+      this.container.appendChild(renderer.domElement);
+      this.input.attach(renderer.domElement);
+
+      const isWebGPU = Boolean(
+        (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend
+      );
+      this.rendererBackend = isWebGPU ? 'webgpu' : 'webgl2';
+      console.info(
+        `[FpvEngine] Renderer backend initialized: ${
+          isWebGPU ? 'WebGPU' : 'WebGL 2 Fallback'
+        } (${usedForceWebGL ? probe.reason : 'WebGPU active'})`
+      );
+      this.callbacks.onBackendReady?.(this.rendererBackend);
+
+      // Setup Sky HDR PMREM IBL generator & isolated sky scene
+      this.pmremGenerator = new PMREMGenerator(renderer);
+      const initialPreset = this.settings.lightingPreset ?? 'daylight';
+      this.skyIblScene = new THREE.Scene();
+      this.skyIblGeo = new THREE.SphereGeometry(50, 32, 24);
+      this.skyIblHandle = createSkyDomeMaterial(getAtmospherePreset(initialPreset), {
+        infinite: false,
+        forIbl: true,
+      });
+      const skyIblMesh = new THREE.Mesh(this.skyIblGeo, this.skyIblHandle.material);
+      skyIblMesh.frustumCulled = false;
+      this.skyIblScene.add(skyIblMesh);
+      this.rebuildSkyEnvironment(initialPreset);
+
+      // Setup TSL RenderPipeline (single-pass MRT + half-res GTAO + controlled HDR Bloom + Tactical Post)
+      this.renderPipeline = createTacticalRenderPipeline(renderer, this.scene, this.camera);
+      this.applyVisualSettings();
+    })();
+
+    try {
+      await this.rendererInitPromise;
+    } catch (err) {
+      this.rendererInitPromise = null;
+      throw err;
+    }
+  }
+
+  private rebuildSkyEnvironment(preset: LightingPreset): void {
+    if (
+      !this.pmremGenerator ||
+      !this.renderer ||
+      !this.renderer.hasInitialized() ||
+      !this.skyIblScene ||
+      !this.skyIblHandle
+    ) {
+      return;
+    }
+    if (this.lastIblPreset === preset && this.envRenderTarget) {
+      return;
+    }
+
+    const palette = getAtmospherePreset(preset);
+    this.skyIblHandle.applyPalette(palette);
+
+    const prevTarget = this.envRenderTarget;
+    this.envRenderTarget = this.pmremGenerator.fromScene(this.skyIblScene, 0.035, 0.1, 100);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.lastIblPreset = preset;
+
+    if (prevTarget) {
+      prevTarget.dispose();
+    }
+  }
+
+  /**
+   * Runtime PBR material calibration on loaded aircraft scenes (without modifying protected
+   * DroneModelLoader.ts): breaks exaggerated glossy/plastic airframe sheen while preserving
+   * sharp reflective canopy glass and brushed aerospace exhaust metals.
+   */
+  private calibrateAircraftMaterials(root: THREE.Object3D): void {
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const meshName = obj.name || '';
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+
+      for (const mat of mats) {
+        if (!mat || this.calibratedAircraftMats.has(mat)) continue;
+        if (
+          !(mat instanceof THREE.MeshStandardMaterial) &&
+          !(mat instanceof THREE.MeshPhysicalMaterial)
+        ) {
+          continue;
+        }
+        this.calibratedAircraftMats.add(mat);
+
+        const matName = mat.name || '';
+        const isA10MisnamedFuselage =
+          this.aircraftId === 'a10c' && meshName === 'A10C_Canopy';
+        const isGlass =
+          AIRCRAFT_GLASS_RE.test(matName) ||
+          (!isA10MisnamedFuselage &&
+            AIRCRAFT_CANOPY_RE.test(meshName) &&
+            (mat.transparent || mat.opacity < 0.98 || AIRCRAFT_CANOPY_RE.test(matName)));
+
+        if (isGlass) {
+          mat.roughness = Math.min(mat.roughness, 0.08);
+          mat.metalness = Math.max(mat.metalness, 0.12);
+          mat.envMapIntensity = 1.65;
+          mat.needsUpdate = true;
+          continue;
+        }
+
+        const isAerospaceMetal =
+          AIRCRAFT_METAL_RE.test(matName) || AIRCRAFT_METAL_RE.test(meshName);
+        if (isAerospaceMetal) {
+          mat.roughness = clamp(mat.roughness, 0.28, 0.48);
+          mat.metalness = Math.max(mat.metalness, 0.72);
+          mat.envMapIntensity = 1.15;
+          mat.needsUpdate = true;
+          continue;
+        }
+
+        // Military matte / satin-coated fuselage, wings, and composite airframe
+        if (mat.roughnessMap) {
+          mat.roughness = Math.max(mat.roughness, 0.78);
+        } else {
+          mat.roughness = Math.max(mat.roughness, 0.62);
+        }
+        if (mat.metalness < 0.65) {
+          mat.metalness = Math.min(mat.metalness, 0.26);
+        }
+        if (mat instanceof THREE.MeshPhysicalMaterial && mat.clearcoat > 0.12) {
+          mat.clearcoat = 0.12;
+        }
+        mat.envMapIntensity = 0.72;
+        mat.needsUpdate = true;
+      }
+    });
   }
 
   private getMapVisualSettings(): MapVisualSettings {
@@ -392,34 +659,13 @@ export class FpvEngine {
     };
   }
 
-  private setupPostProcessing(width: number, height: number): void {
-    const composer = new EffectComposer(this.renderer);
-    const renderPass = new RenderPass(this.scene, this.camera);
-    composer.addPass(renderPass);
-
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(width, height),
-      0.42,
-      0.38,
-      0.78
-    );
-    composer.addPass(bloomPass);
-
-    const lensPass = new ShaderPass(TacticalPostShader);
-    lensPass.uniforms.uTexelSize.value.set(1 / Math.max(1, width), 1 / Math.max(1, height));
-    composer.addPass(lensPass);
-
-    const outputPass = new OutputPass();
-    composer.addPass(outputPass);
-
-    this.composer = composer;
-    this.bloomPass = bloomPass;
-    this.lensPass = lensPass;
-  }
-
-  public async init(): Promise<void> {
+  public async init(onInitProgress?: (stage: string, progress: number) => void): Promise<void> {
     if (this.initialized || this.disposed) return;
 
+    await this.ensureRendererInitialized(onInitProgress);
+    if (this.disposed) return;
+
+    onInitProgress?.('Fizik motoru ve 3D sahne hazırlanıyor…', 35);
     await this.physics.init({ x: 0, y: 12, z: 30 });
     if (this.disposed) return;
 
@@ -434,13 +680,16 @@ export class FpvEngine {
     this.droneModel.setEffectsScene(this.scene);
     this.droneModel.root.visible = false;
     this.scene.add(this.droneModel.root);
+    this.calibrateAircraftMaterials(this.droneModel.root);
     this.applySceneAnisotropy(this.droneModel.root);
 
+    onInitProgress?.('Harita ve ses kütüphanesi yükleniyor…', 65);
     await Promise.all([
       this.audio.prebakeWeaponSounds(),
       this.loadMap({ kind: 'preset', id: 'military_valley' }),
     ]);
     if (this.disposed) return;
+    onInitProgress?.('Hazır', 100);
 
     this.physics.setCollisionCallback((impactSpeed, angleFactor) => {
       // Isolate Jet & SİHA collisions strictly from DroneController (prevents analog static leak)
@@ -524,7 +773,7 @@ export class FpvEngine {
       },
     });
 
-    this.input.attach(this.renderer.domElement);
+    // Input is already attached inside ensureRendererInitialized()
     this.input.setCallbacks({
       onRestart: () => {
         if (
@@ -943,7 +1192,8 @@ export class FpvEngine {
   }
 
   private applySceneAnisotropy(root: THREE.Object3D = this.scene): void {
-    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    if (!this.renderer || !this.renderer.hasInitialized()) return;
+    const maxAniso = Math.min(8, this.renderer.getMaxAnisotropy());
     if (maxAniso <= 1) return;
     const texKeys = [
       'map',
@@ -983,6 +1233,11 @@ export class FpvEngine {
     if (!this.initialized || this.disposed) return;
 
     this.teardownActiveSession();
+
+    onLaunchProgress?.('Grafik motoru başlatılıyor…', 6);
+    await this.ensureRendererInitialized(onLaunchProgress);
+    if (this.disposed) return;
+
     await this.audio.prewarmForFlight(onLaunchProgress);
     if (this.disposed) return;
 
@@ -1032,6 +1287,7 @@ export class FpvEngine {
       await this.droneModel.loadAircraft(resolvedAircraftId);
       if (this.disposed) return;
       this.droneModel.clearTrails();
+      this.calibrateAircraftMaterials(this.droneModel.root);
       this.applySceneAnisotropy(this.droneModel.root);
     }
     onLaunchProgress?.("GPU shader'ları derleniyor…", 86);
@@ -1154,7 +1410,10 @@ export class FpvEngine {
       if (this.disposed) return;
     }
 
-    this.renderer.compile(this.scene, this.camera);
+    if (this.renderer && this.renderer.hasInitialized()) {
+      await this.renderer.compileAsync(this.scene, this.camera);
+      if (this.disposed) return;
+    }
     onLaunchProgress?.("GPU shader'ları derleniyor…", 94);
     if (onLaunchProgress) {
       await this.yieldAnimationFrame();
@@ -1807,7 +2066,7 @@ export class FpvEngine {
   }
 
   private clampPresetToMaxTexture(preset: ReplayExportPreset): ReplayExportPreset {
-    const maxTex = this.renderer.capabilities.maxTextureSize || 4096;
+    const maxTex = this.getMaxTextureSize();
     if (preset.width <= maxTex && preset.height <= maxTex) return preset;
     const scale = maxTex / Math.max(preset.width, preset.height);
     const w = Math.max(2, Math.floor(preset.width * scale) & ~1);
@@ -1840,7 +2099,7 @@ export class FpvEngine {
   }
 
   private compositeExportFrame(frame: InterpolatedReplayFrame, replayTimeSec: number): void {
-    if (!this.replayExportCanvas || !this.replayExportCtx) return;
+    if (!this.replayExportCanvas || !this.replayExportCtx || !this.renderer) return;
     const ctx = this.replayExportCtx;
     const w = this.replayExportCanvas.width;
     const h = this.replayExportCanvas.height;
@@ -1877,7 +2136,7 @@ export class FpvEngine {
     this.replayExportStageLabel = 'Donanım desteği kontrol ediliyor';
     this.emitTelemetryNow();
 
-    const maxTex = this.renderer.capabilities.maxTextureSize || 4096;
+    const maxTex = this.getMaxTextureSize();
     const resolved = await resolveSupportedMp4Preset(
       requestedResolution,
       requestedFps,
@@ -1928,19 +2187,21 @@ export class FpvEngine {
       this.statusBannerTimer = 2.4;
     }
 
-    if (this.bloomPass) {
-      this.replayExportPrevBloomEnabled = this.bloomPass.enabled;
-      this.bloomPass.enabled = false;
+    if (!this.renderer) {
+      this.replayOfflineExporting = false;
+      this.replayExportActive = false;
+      return;
     }
+
+    this.replayExportPrevBloomEnabled = this.settings.bloomEnabled;
+    this.renderPipeline?.update({ bloomEnabled: false });
+
     const exportW = preset.width & ~1;
     const exportH = preset.height & ~1;
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(exportW, exportH, false);
     this.camera.aspect = exportW / exportH;
     this.camera.updateProjectionMatrix();
-    this.composer?.setPixelRatio(1);
-    this.composer?.setSize(exportW, exportH);
-    this.lensPass?.uniforms.uTexelSize.value.set(1 / Math.max(1, exportW), 1 / Math.max(1, exportH));
     const needsComposite = this.clipNeedsHudOverlay(
       startOffsetSec,
       startOffsetSec + clipDuration
@@ -2077,7 +2338,7 @@ export class FpvEngine {
             this.compositeExportFrame(frame, absClipTime);
             return hudCanvas;
           }
-          return this.renderer.domElement;
+          return this.renderer!.domElement;
         },
         onStageChange: (stage, label) => {
           this.replayExportStage = stage;
@@ -2177,6 +2438,7 @@ export class FpvEngine {
     totalDuration: number,
     requestedFormat: ReplayExportFormat
   ): void {
+    if (!this.renderer) return;
     const canvas = this.renderer.domElement;
     if (
       typeof MediaRecorder === 'undefined' ||
@@ -2251,10 +2513,8 @@ export class FpvEngine {
     this.replayExportProgress = 0;
     this.replayExportChunks = [];
 
-    if (this.bloomPass) {
-      this.replayExportPrevBloomEnabled = this.bloomPass.enabled;
-      this.bloomPass.enabled = false;
-    }
+    this.replayExportPrevBloomEnabled = this.settings.bloomEnabled;
+    this.renderPipeline?.update({ bloomEnabled: false });
 
     const exportW = preset.width & ~1;
     const exportH = preset.height & ~1;
@@ -2262,13 +2522,6 @@ export class FpvEngine {
     this.renderer.setSize(exportW, exportH, false);
     this.camera.aspect = exportW / exportH;
     this.camera.updateProjectionMatrix();
-    this.composer?.setPixelRatio(1);
-    this.composer?.setSize(exportW, exportH);
-    this.lensPass?.uniforms.uTexelSize.value.set(1 / Math.max(1, exportW), 1 / Math.max(1, exportH));
-    this.bloomPass?.resolution.set(
-      Math.max(1, Math.floor(exportW * 0.5)),
-      Math.max(1, Math.floor(exportH * 0.5))
-    );
     const needsComposite = this.clipNeedsHudOverlay(
       startOffsetSec,
       startOffsetSec + clipDuration
@@ -2473,9 +2726,7 @@ export class FpvEngine {
     if (this.disposed) return;
     this.replayExportCanvas = null;
     this.replayExportCtx = null;
-    if (this.bloomPass) {
-      this.bloomPass.enabled = this.replayExportPrevBloomEnabled;
-    }
+    this.renderPipeline?.update({ bloomEnabled: this.replayExportPrevBloomEnabled });
     this.applyVisualSettings();
     this.handleResize();
   }
@@ -2486,6 +2737,7 @@ export class FpvEngine {
     }
     await this.droneModel.loadCustomFile(file);
     this.droneModel.setCustomYawDeg(this.settings.customDroneYawDeg ?? 0);
+    this.calibrateAircraftMaterials(this.droneModel.root);
     this.applySceneAnisotropy(this.droneModel.root);
     this.statusBanner = 'ÖZEL DRONE YÜKLENDİ';
     this.statusBannerTimer = 2.0;
@@ -2496,6 +2748,7 @@ export class FpvEngine {
   public async resetDroneModel(): Promise<void> {
     if (!this.droneModel) return;
     await this.droneModel.resetToDefaultModel();
+    this.calibrateAircraftMaterials(this.droneModel.root);
     this.applySceneAnisotropy(this.droneModel.root);
     this.statusBanner = 'VARSAYILAN DRONE';
     this.statusBannerTimer = 2.0;
@@ -2595,8 +2848,15 @@ export class FpvEngine {
     this.settings = {
       ...settings,
       difficulty: this.difficulty,
+      aoEnabled: settings.aoEnabled ?? true,
+      motionBlurEnabled: settings.motionBlurEnabled ?? true,
       cameraTiltDeg: clamp(settings.cameraTiltDeg ?? 30, 0, 60),
     };
+    this.aoEnabled = this.settings.aoEnabled;
+    this.motionBlurEnabled = this.settings.motionBlurEnabled;
+    if (!this.motionBlurEnabled) {
+      this.motionBlurLevel = 0;
+    }
 
     if (this.difficulty !== prevDifficulty) {
       this.applyModePhysics(this.mode);
@@ -2634,6 +2894,7 @@ export class FpvEngine {
 
   public setMotionBlurEnabled(enabled: boolean): void {
     this.motionBlurEnabled = Boolean(enabled);
+    this.settings = { ...this.settings, motionBlurEnabled: this.motionBlurEnabled };
     if (!this.motionBlurEnabled) {
       this.motionBlurLevel = 0;
     }
@@ -2651,16 +2912,11 @@ export class FpvEngine {
   }
 
   private applyDrsPixelRatio(): void {
-    if (this.disposed || this.replayExportActive || this.replayOfflineExporting) return;
-    const width = Math.max(this.container.clientWidth, window.innerWidth, 1);
-    const height = Math.max(this.container.clientHeight, window.innerHeight, 1);
+    if (this.disposed || !this.renderer || this.replayExportActive || this.replayOfflineExporting) {
+      return;
+    }
     const effectiveDpr = this.getEffectiveDpr();
     this.renderer.setPixelRatio(effectiveDpr);
-    this.composer?.setPixelRatio(effectiveDpr);
-    this.lensPass?.uniforms.uTexelSize.value.set(
-      1 / Math.max(1, width * effectiveDpr),
-      1 / Math.max(1, height * effectiveDpr)
-    );
   }
 
   private stepDynamicResolution(rawDtSec: number): void {
@@ -2716,20 +2972,21 @@ export class FpvEngine {
   }
 
   private syncPostShaderUniforms(): void {
-    if (!this.lensPass) return;
-    this.lensPass.uniforms.uTime.value = this.shaderTime;
-    this.lensPass.uniforms.uGLoad.value = this.gLocStrain;
-    this.lensPass.uniforms.uHeatHaze.value = this.heatHazeLevel;
-    this.lensPass.uniforms.uHighQuality.value = this.settings.quality === 'high' ? 1.0 : 0.0;
-    if (this.lensPass.uniforms.uCasStrength) {
-      this.lensPass.uniforms.uCasStrength.value = this.casStrength;
-    }
-    if (this.lensPass.uniforms.uMotionBlur) {
-      this.lensPass.uniforms.uMotionBlur.value = this.motionBlurLevel;
-    }
+    if (!this.renderPipeline) return;
+    this.renderPipeline.update({
+      time: this.shaderTime,
+      gLoad: this.gLocStrain,
+      heatHaze: this.heatHazeLevel,
+      highQuality: this.settings.quality === 'high' ? 1.0 : 0.0,
+      casStrength: this.casStrength,
+      motionBlur: this.motionBlurLevel,
+    });
   }
 
   private stepTacticalShaderState(dt: number): void {
+    let activeMach = 0;
+    let activeAb = 0;
+
     if ((this.phase === 'playing' || this.replay.isActive()) && this.isFixedWingActive) {
       const gForce = this.replay.isActive()
         ? (this.currentReplayFrame?.gForce ?? 1)
@@ -2737,6 +2994,12 @@ export class FpvEngine {
       const ab = this.replay.isActive()
         ? (this.currentReplayFrame?.afterburner ?? 0)
         : this.fixedWing.getAfterburner();
+      activeMach = this.replay.isActive()
+        ? (this.currentReplayFrame?.mach ?? 0)
+        : this.fixedWing.getTelemetrySnapshot().mach;
+      activeAb = ab;
+
+      // Preserve physiological G-LOC (+G blackout/grey-out and -G redout)
       const targetG =
         gForce > 5.2
           ? clamp((gForce - 5.2) / 3.8, 0, 0.92)
@@ -2775,7 +3038,8 @@ export class FpvEngine {
       this.casStrength = clamp(baseCas + drsBoost, 0, 1);
     }
 
-    // Subtle radial speed-dependent motion blur (disabled in FLIR/menu/paused or when !motionBlurEnabled)
+    // Speed-gated peripheral radial motion blur:
+    // Fixed-wing: ZERO blur at low speed (e.g. M 0.38); engages gently only > M 0.85 or high-speed afterburner.
     const flightMotionActive =
       (this.phase === 'playing' || (this.replay.isActive() && !this.replay.isPaused())) &&
       this.phase !== 'menu' &&
@@ -2789,9 +3053,17 @@ export class FpvEngine {
       this.motionBlurLevel = 0;
     } else if (flightMotionActive) {
       const speedKmh = this.getActiveRenderPose().speedKmh;
-      const targetBlur = this.isFixedWingActive
-        ? clamp((speedKmh - 320) / 560, 0, 1) * 0.36
-        : clamp((speedKmh - 95) / 145, 0, 1) * 0.28;
+      let targetBlur = 0;
+      if (this.isFixedWingActive) {
+        const machBlur = clamp((activeMach - 0.85) / 0.55, 0, 1) * 0.22;
+        const abBlur =
+          activeAb > 0.15
+            ? clamp((activeMach - 0.55) / 0.45, 0, 1) * activeAb * 0.14
+            : 0;
+        targetBlur = clamp(machBlur + abBlur, 0, 0.28);
+      } else {
+        targetBlur = clamp((speedKmh - 150) / 150, 0, 1) * 0.18;
+      }
       this.motionBlurLevel += (targetBlur - this.motionBlurLevel) * (1 - Math.exp(-7.5 * dt));
       if (this.motionBlurLevel < 0.002) this.motionBlurLevel = 0;
     } else {
@@ -2803,34 +3075,29 @@ export class FpvEngine {
   }
 
   private updateLensPassForCamera(): void {
-    if (!this.lensPass) return;
-    const isHigh = this.settings.quality === 'high';
+    if (!this.renderPipeline) return;
     const flirActive =
       this.flirEnabled &&
       (this.cameraMode === 'gimbal' || this.mode === 'siha' || this.isFixedWingActive);
-    const fxActive =
-      Math.abs(this.gLocStrain) > 0.012 ||
-      this.heatHazeLevel > 0.012 ||
-      this.casStrength > 0.012 ||
-      this.motionBlurLevel > 0.012;
-    this.lensPass.uniforms.uFlir.value = flirActive ? 1.0 : 0.0;
-    this.syncPostShaderUniforms();
 
+    let distortion = 0;
+    let vignette = flirActive ? 0.22 : 0.08;
     if (this.cameraMode === 'fpv' && !this.isFixedWingActive) {
       const distAmount = clamp(this.settings.lensDistortion, 0, 1);
-      this.lensPass.uniforms.uDistortion.value = distAmount * 0.24;
-      this.lensPass.uniforms.uVignette.value = 0.16 + distAmount * 0.24;
-      this.lensPass.enabled = distAmount > 0.005 || isHigh || flirActive || fxActive;
+      distortion = distAmount * 0.24;
+      vignette = 0.16 + distAmount * 0.24;
     } else if (this.cameraMode === 'gopro' && !this.isFixedWingActive) {
       const distAmount = clamp(this.settings.lensDistortion, 0, 1) * 0.45;
-      this.lensPass.uniforms.uDistortion.value = distAmount * 0.18;
-      this.lensPass.uniforms.uVignette.value = 0.08;
-      this.lensPass.enabled = distAmount > 0.005 || isHigh || flirActive || fxActive;
-    } else {
-      this.lensPass.uniforms.uDistortion.value = 0;
-      this.lensPass.uniforms.uVignette.value = flirActive ? 0.22 : 0.08;
-      this.lensPass.enabled = isHigh || flirActive || fxActive;
+      distortion = distAmount * 0.18;
+      vignette = 0.08;
     }
+
+    this.renderPipeline.update({
+      flir: flirActive ? 1.0 : 0.0,
+      distortion,
+      vignette,
+    });
+    this.syncPostShaderUniforms();
   }
 
   private applyVisualSettings(): void {
@@ -2841,12 +3108,17 @@ export class FpvEngine {
     this.drsHighLoadSec = 0;
     this.drsLowLoadSec = 0;
     const effectiveDpr = this.getEffectiveDpr();
-
-    this.renderer.shadowMap.enabled = this.settings.shadowsEnabled;
-    this.renderer.toneMappingExposure = clamp(this.settings.exposure ?? 1.15, 0.5, 2.2);
-
     const preset = this.settings.lightingPreset ?? 'daylight';
-    this.scene.environmentIntensity = ENV_INTENSITY_BY_PRESET[preset] ?? 0.9;
+
+    if (this.renderer) {
+      this.renderer.shadowMap.enabled = this.settings.shadowsEnabled;
+      this.renderer.toneMapping = THREE.AgXToneMapping;
+      this.renderer.toneMappingExposure = this.computeAgxExposure();
+    }
+
+    // Regenerate Sky HDR PMREM IBL only when lighting preset changes
+    this.rebuildSkyEnvironment(preset);
+    this.scene.environmentIntensity = ENV_INTENSITY_BY_PRESET[preset] ?? 0.78;
 
     const farDist = clamp(this.settings.drawDistance, 200, 1400);
     if (Math.abs(this.camera.far - farDist) > 0.5) {
@@ -2854,24 +3126,26 @@ export class FpvEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    if (this.bloomPass) {
-      this.bloomPass.enabled = this.settings.bloomEnabled;
-      this.bloomPass.strength = this.settings.bloomEnabled ? (isHigh ? 0.44 : 0.32) : 0;
+    if (this.renderPipeline) {
+      const bloomActive = this.settings.bloomEnabled && !this.replayExportActive;
+      this.renderPipeline.update({
+        aoEnabled: this.aoEnabled,
+        aoStrength: isHigh ? 0.72 : 0.58,
+        aoSamples: isHigh ? 12 : 8,
+        bloomEnabled: bloomActive,
+        bloomStrength: bloomActive ? (isHigh ? 0.26 : 0.18) : 0,
+        bloomThreshold: 1.45,
+        bloomRadius: 0.42,
+      });
     }
 
     this.updateLensPassForCamera();
 
-    if (!this.replayExportActive && !this.replayOfflineExporting) {
+    if (this.renderer && !this.replayExportActive && !this.replayOfflineExporting) {
       const width = Math.max(this.container.clientWidth, window.innerWidth, 1);
       const height = Math.max(this.container.clientHeight, window.innerHeight, 1);
       this.renderer.setPixelRatio(effectiveDpr);
       this.renderer.setSize(width, height);
-      this.composer?.setPixelRatio(effectiveDpr);
-      this.composer?.setSize(width, height);
-      this.lensPass?.uniforms.uTexelSize.value.set(
-        1 / Math.max(1, width * effectiveDpr),
-        1 / Math.max(1, height * effectiveDpr)
-      );
     }
 
     this.currentMap?.setVisualSettings(this.getMapVisualSettings());
@@ -2884,7 +3158,9 @@ export class FpvEngine {
   }
 
   private handleResize(): void {
-    if (this.disposed || this.replayExportActive || this.replayOfflineExporting) return;
+    if (this.disposed || !this.renderer || this.replayExportActive || this.replayOfflineExporting) {
+      return;
+    }
     this.syncMobileCombatAssist();
     const width = Math.max(this.container.clientWidth, window.innerWidth, 1);
     const height = Math.max(this.container.clientHeight, window.innerHeight, 1);
@@ -2895,13 +3171,6 @@ export class FpvEngine {
 
     this.renderer.setPixelRatio(effectiveDpr);
     this.renderer.setSize(width, height);
-    this.composer?.setPixelRatio(effectiveDpr);
-    this.composer?.setSize(width, height);
-    this.bloomPass?.resolution.set(width, height);
-    this.lensPass?.uniforms.uTexelSize.value.set(
-      1 / Math.max(1, width * effectiveDpr),
-      1 / Math.max(1, height * effectiveDpr)
-    );
   }
 
   private startLoop(): void {
@@ -4149,23 +4418,10 @@ export class FpvEngine {
   }
 
   private render(): void {
-    const flirActive =
-      this.flirEnabled &&
-      (this.cameraMode === 'gimbal' || this.mode === 'siha' || this.isFixedWingActive);
-    const shaderFxActive =
-      Math.abs(this.gLocStrain) > 0.012 ||
-      this.heatHazeLevel > 0.012 ||
-      this.casStrength > 0.012 ||
-      this.motionBlurLevel > 0.012;
-    const useComposer =
-      this.composer !== null &&
-      ((!this.replayExportActive && this.settings.bloomEnabled) ||
-        flirActive ||
-        shaderFxActive ||
-        (this.cameraMode === 'fpv' && !this.isFixedWingActive && this.settings.lensDistortion > 0.005));
+    if (!this.renderer || !this.renderer.hasInitialized()) return;
 
-    if (useComposer && this.composer) {
-      this.composer.render();
+    if (this.renderPipeline) {
+      this.renderPipeline.render();
     } else {
       this.renderer.render(this.scene, this.camera);
     }
@@ -4321,6 +4577,7 @@ export class FpvEngine {
       hudHidden: this.hudHidden,
       maxGForce: Math.round(this.flightMaxG * 10) / 10,
       combatFeedback: { ...this.combatFeedback },
+      rendererBackend: this.rendererBackend,
     };
   }
 
@@ -4404,6 +4661,7 @@ export class FpvEngine {
     telemetry.hudHidden = this.hudHidden;
     telemetry.maxGForce = Math.round(this.flightMaxG * 10) / 10;
     telemetry.combatFeedback = { ...this.combatFeedback };
+    telemetry.rendererBackend = this.rendererBackend;
     this.callbacks.onTelemetry(telemetry);
   }
 
@@ -4444,19 +4702,25 @@ export class FpvEngine {
     this.scene.environment = null;
     this.envRenderTarget?.dispose();
     this.envRenderTarget = null;
+    this.skyIblHandle?.dispose();
+    this.skyIblHandle = null;
+    this.skyIblGeo?.dispose();
+    this.skyIblGeo = null;
+    this.skyIblScene = null;
+    this.lastIblPreset = null;
     this.pmremGenerator?.dispose();
     this.pmremGenerator = null;
 
-    this.bloomPass?.dispose();
-    this.lensPass?.dispose();
-    this.composer?.dispose();
-    this.composer = null;
-    this.bloomPass = null;
-    this.lensPass = null;
+    this.renderPipeline?.dispose();
+    this.renderPipeline = null;
 
-    this.renderer.dispose();
-    if (this.renderer.domElement.parentElement === this.container) {
-      this.container.removeChild(this.renderer.domElement);
+    if (this.renderer) {
+      const domEl = this.renderer.domElement;
+      void this.renderer.dispose();
+      if (domEl.parentElement === this.container) {
+        this.container.removeChild(domEl);
+      }
+      this.renderer = null;
     }
   }
 }

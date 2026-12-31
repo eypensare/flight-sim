@@ -1,54 +1,24 @@
 import * as THREE from 'three';
-
-const HOLO_VERTEX_SHADER = /* glsl */ `
-  varying vec3 vLocalPos;
-  varying vec3 vNormalView;
-  varying vec3 vViewDir;
-
-  void main() {
-    vLocalPos = position;
-    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-    vNormalView = normalize(normalMatrix * normal);
-    vViewDir = normalize(-mvPos.xyz);
-    gl_Position = projectionMatrix * mvPos;
-  }
-`;
-
-const HOLO_FRAGMENT_SHADER = /* glsl */ `
-  uniform float uTime;
-  varying vec3 vLocalPos;
-  varying vec3 vNormalView;
-  varying vec3 vViewDir;
-
-  void main() {
-    // Tip is at z = -0.62, tail chevron ends at z = +0.60
-    float t = clamp((0.60 - vLocalPos.z) / 1.22, 0.0, 1.0);
-
-    vec3 tailColor = vec3(0.13, 0.83, 0.93);   // translucent cyan
-    vec3 midColor  = vec3(0.96, 0.62, 0.04);   // tactical amber
-    vec3 tipColor  = vec3(1.00, 0.28, 0.10);   // bright amber-crimson
-
-    vec3 baseColor = mix(tailColor, midColor, smoothstep(0.0, 0.58, t));
-    baseColor = mix(baseColor, tipColor, smoothstep(0.55, 1.0, t));
-
-    // Fresnel rim highlight for crisp 3D volume
-    float fresnel = pow(1.0 - abs(dot(normalize(vNormalView), normalize(vViewDir))), 1.75);
-
-    // Subtle scanlines + forward-traveling holographic energy pulse
-    float scan = 0.86 + 0.14 * sin(vLocalPos.z * 58.0 + uTime * 7.5);
-    float pulseWave = smoothstep(0.22, 0.0, abs(fract(uTime * 0.85) - t));
-    float heartBeat = 0.88 + 0.12 * sin(uTime * 4.2);
-
-    vec3 finalColor = baseColor * (0.72 + fresnel * 0.85 + pulseWave * 0.65) * scan;
-    finalColor += vec3(1.0, 0.88, 0.55) * (pow(t, 3.0) * 0.35 + pulseWave * 0.28);
-
-    float alpha = mix(0.20, 0.82, smoothstep(0.0, 0.95, t));
-    alpha += fresnel * 0.24 + pulseWave * 0.22;
-    alpha *= heartBeat;
-
-    gl_FragColor = vec4(finalColor, clamp(alpha, 0.12, 0.94));
-  }
-`;
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  abs,
+  clamp,
+  dot,
+  float,
+  fract,
+  max,
+  mix,
+  normalView,
+  normalize,
+  positionLocal,
+  positionViewDirection,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  vec3,
+} from 'three/tsl';
 
 /**
  * Builds the primary faceted 3D spearhead arrow geometry pointing toward local -Z,
@@ -153,7 +123,8 @@ export class SihaHologramArrow {
   private tipGeo: THREE.SphereGeometry;
   private ringGeo: THREE.RingGeometry;
 
-  private holoMat: THREE.ShaderMaterial;
+  private holoMat: MeshBasicNodeMaterial;
+  private holoTimeUniform = uniform(0.0);
   private edgesMat: THREE.LineBasicMaterial;
   private tipMat: THREE.MeshBasicMaterial;
   private ringMat: THREE.MeshBasicMaterial;
@@ -198,20 +169,53 @@ export class SihaHologramArrow {
     this.horizonRing.frustumCulled = false;
     this.root.add(this.horizonRing);
 
-    // Main faceted holographic spearhead arrow body
+    // Main faceted holographic spearhead arrow body (pure TSL MeshBasicNodeMaterial)
     this.arrowGeo = buildSpearheadArrowGeometry();
-    this.holoMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexShader: HOLO_VERTEX_SHADER,
-      fragmentShader: HOLO_FRAGMENT_SHADER,
+    const uTime = this.holoTimeUniform;
+    this.holoMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthTest: false,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
     });
+    this.holoMat.colorNode = Fn(() => {
+      const t = clamp(float(0.6).sub(positionLocal.z).div(1.22), float(0.0), float(1.0));
+      const tailColor = vec3(0.13, 0.83, 0.93);
+      const midColor = vec3(0.96, 0.62, 0.04);
+      const tipColor = vec3(1.0, 0.28, 0.1);
+      const base0 = mix(tailColor, midColor, smoothstep(0.0, 0.58, t));
+      const baseColor = mix(base0, tipColor, smoothstep(0.55, 1.0, t));
+
+      const fresnel = pow(
+        max(float(1.0).sub(abs(dot(normalize(normalView), normalize(positionViewDirection)))), float(0.0001)),
+        float(1.75)
+      );
+      const scan = float(0.86).add(sin(positionLocal.z.mul(58.0).add(uTime.mul(7.5))).mul(0.14));
+      const pulseWave = float(1.0).sub(smoothstep(0.0, 0.22, abs(fract(uTime.mul(0.85)).sub(t))));
+
+      const lit = baseColor
+        .mul(float(0.72).add(fresnel.mul(0.85)).add(pulseWave.mul(0.65)))
+        .mul(scan);
+      const highlight = vec3(1.0, 0.88, 0.55).mul(
+        pow(max(t, float(0.0001)), float(3.0)).mul(0.35).add(pulseWave.mul(0.28))
+      );
+      return lit.add(highlight);
+    })();
+    this.holoMat.opacityNode = Fn(() => {
+      const t = clamp(float(0.6).sub(positionLocal.z).div(1.22), float(0.0), float(1.0));
+      const fresnel = pow(
+        max(float(1.0).sub(abs(dot(normalize(normalView), normalize(positionViewDirection)))), float(0.0001)),
+        float(1.75)
+      );
+      const pulseWave = float(1.0).sub(smoothstep(0.0, 0.22, abs(fract(uTime.mul(0.85)).sub(t))));
+      const heartBeat = float(0.88).add(sin(uTime.mul(4.2)).mul(0.12));
+      const alpha = mix(float(0.2), float(0.82), smoothstep(0.0, 0.95, t))
+        .add(fresnel.mul(0.24))
+        .add(pulseWave.mul(0.22))
+        .mul(heartBeat);
+      return clamp(alpha, float(0.12), float(0.94));
+    })();
     const bodyMesh = new THREE.Mesh(this.arrowGeo, this.holoMat);
     bodyMesh.renderOrder = 996;
     bodyMesh.frustumCulled = false;
@@ -273,7 +277,7 @@ export class SihaHologramArrow {
 
     this.root.visible = true;
     this.time += dt;
-    this.holoMat.uniforms.uTime.value = this.time;
+    this.holoTimeUniform.value = this.time;
 
     const pulse = 0.86 + 0.14 * Math.sin(this.time * 5.2);
     this.edgesMat.opacity = 0.72 + 0.24 * pulse;

@@ -6,7 +6,6 @@ import {
   createHelipadTextures,
   createMapAtmosphere,
   createRng,
-  createTileableNoise2D,
   createTracker,
   finalizeProceduralResult,
   getAtmospherePreset,
@@ -19,15 +18,15 @@ import {
   createInstancedMeshesFromGlb,
   placeHeroGlb,
 } from './MapAssetHelper';
-import { enhanceOceanMaterial, type OceanMaterialOptions } from './TacticalShaders';
+import {
+  createOceanNodeMaterial,
+  createOceanUniformSet,
+  updateOceanUniformSet,
+} from './TacticalShaders';
 
 const MAP_SIZE = 4500;
 const PIER_Y = 3.2;
 const BASE_URL = import.meta.env.BASE_URL;
-
-function clampByte(v: number): number {
-  return v < 0 ? 0 : v > 255 ? 255 : v | 0;
-}
 
 function smoothstep(e0: number, e1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
@@ -232,57 +231,6 @@ function getOceanAtmospherePreset(preset: LightingPreset): OceanAtmospherePreset
   }
 }
 
-function createOceanWaveTextures(): {
-  bumpMap: THREE.CanvasTexture;
-  roughnessMap: THREE.CanvasTexture;
-} {
-  const size = 256;
-  const n6 = createTileableNoise2D(1201, 6);
-  const n12 = createTileableNoise2D(2401, 12);
-  const n24 = createTileableNoise2D(3607, 24);
-  const [bmpCanvas, bmpCtx] = createCanvas(size, size);
-  const [rghCanvas, rghCtx] = createCanvas(size, size);
-  const bmpImg = bmpCtx.createImageData(size, size);
-  const rghImg = rghCtx.createImageData(size, size);
-
-  for (let y = 0; y < size; y++) {
-    const v = y / size;
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const w = n6(u, v) * 0.5 + n12(u, v) * 0.32 + n24(u, v) * 0.18;
-      const ripple = 0.5 + 0.5 * Math.sin((u * 12 + w * 2.2) * Math.PI * 2);
-      const val = clampByte(w * 160 + ripple * 95);
-      const idx = (y * size + x) * 4;
-      bmpImg.data[idx] = val;
-      bmpImg.data[idx + 1] = val;
-      bmpImg.data[idx + 2] = val;
-      bmpImg.data[idx + 3] = 255;
-
-      const rgh = clampByte(28 + w * 38 + ripple * 16);
-      rghImg.data[idx] = rgh;
-      rghImg.data[idx + 1] = rgh;
-      rghImg.data[idx + 2] = rgh;
-      rghImg.data[idx + 3] = 255;
-    }
-  }
-  bmpCtx.putImageData(bmpImg, 0, 0);
-  rghCtx.putImageData(rghImg, 0, 0);
-
-  const cfg = (c: HTMLCanvasElement, repeat: number) => {
-    const t = new THREE.CanvasTexture(c);
-    t.wrapS = THREE.RepeatWrapping;
-    t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(repeat, repeat);
-    t.anisotropy = 4;
-    t.needsUpdate = true;
-    return t;
-  };
-  return {
-    bumpMap: cfg(bmpCanvas, 46),
-    roughnessMap: cfg(rghCanvas, 46),
-  };
-}
-
 function createDockConcreteTexture(): THREE.CanvasTexture {
   const size = 256;
   const rng = createRng(55213);
@@ -403,60 +351,36 @@ export async function buildNavalPortMap(
   ]);
 
   // =========================================================================
-  // 1. SEA SURFACE (4500m × 4500m) + 16KM INFINITE OCEAN SKIRT
+  // 1. SEA SURFACE (4500m × 4500m) + 16KM INFINITE OCEAN SKIRT (PURE TSL)
   // =========================================================================
-  const waveTex = createOceanWaveTextures();
-  tracker.trackTex(waveTex.bumpMap);
-  tracker.trackTex(waveTex.roughnessMap);
-
   const initialOcean = getOceanAtmospherePreset(visual.lightingPreset);
-  const oceanTimeUniform = { value: 0 };
-  const oceanLiveUniforms: OceanMaterialOptions = {
-    sunDir: { value: initialOcean.shaderOptions.sunDir.clone() },
-    sheenColor: { value: initialOcean.shaderOptions.sheenColor.clone() },
-    sunColor: { value: initialOcean.shaderOptions.sunColor.clone() },
-    sunSpecStrength: { value: initialOcean.shaderOptions.sunSpecStrength },
-    horizonColor: { value: initialOcean.shaderOptions.horizonColor.clone() },
-    fresnelStrength: { value: initialOcean.shaderOptions.fresnelStrength },
-  };
-
-  const seaMat = tracker.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: initialOcean.tint,
-      bumpMap: waveTex.bumpMap,
-      bumpScale: 0.45,
-      roughnessMap: waveTex.roughnessMap,
-      roughness: 0.16,
-      metalness: 0.32,
-      envMapIntensity: 1.55,
-    })
-  );
-  const oceanShader = enhanceOceanMaterial(
-    seaMat,
-    oceanTimeUniform,
+  const oceanUniforms = createOceanUniformSet(
     initialOcean.shaderOptions.sheenColor,
-    oceanLiveUniforms
+    initialOcean.shaderOptions
   );
+
+  const seaHandle = createOceanNodeMaterial({
+    baseColor: initialOcean.tint,
+    roughness: 0.14,
+    metalness: 0.18,
+    envMapIntensity: 1.55,
+    sharedUniforms: oceanUniforms,
+  });
+  const seaMat = tracker.trackMat(seaHandle.material);
   const seaMesh = new THREE.Mesh(tracker.trackGeo(new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE)), seaMat);
   seaMesh.rotation.x = -Math.PI / 2;
   seaMesh.position.y = 0;
   seaMesh.receiveShadow = true;
   tracker.root.add(seaMesh);
 
-  const seaSkirtMat = tracker.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: initialOcean.skirtTint,
-      roughness: 0.24,
-      metalness: 0.28,
-      envMapIntensity: 1.35,
-    })
-  );
-  enhanceOceanMaterial(
-    seaSkirtMat,
-    oceanTimeUniform,
-    initialOcean.shaderOptions.sheenColor,
-    oceanLiveUniforms
-  );
+  const seaSkirtHandle = createOceanNodeMaterial({
+    baseColor: initialOcean.skirtTint,
+    roughness: 0.22,
+    metalness: 0.16,
+    envMapIntensity: 1.35,
+    sharedUniforms: oceanUniforms,
+  });
+  const seaSkirtMat = tracker.trackMat(seaSkirtHandle.material);
   const seaSkirt = new THREE.Mesh(tracker.trackGeo(new THREE.PlaneGeometry(16000, 16000)), seaSkirtMat);
   seaSkirt.rotation.x = -Math.PI / 2;
   seaSkirt.position.y = -0.06;
@@ -1012,11 +936,7 @@ export async function buildNavalPortMap(
     [2.8, 0.2, 0.16],
     (dt) => {
       waveTime += dt;
-      oceanTimeUniform.value = waveTime;
-      waveTex.bumpMap.offset.x = (waveTime * 0.018) % 1;
-      waveTex.bumpMap.offset.y = (waveTime * 0.011) % 1;
-      waveTex.roughnessMap.offset.x = (-waveTime * 0.012) % 1;
-      waveTex.roughnessMap.offset.y = (waveTime * 0.008) % 1;
+      oceanUniforms.uTime.value = waveTime;
       beamGroup.rotation.y += dt * 0.42;
       const wakePulse = 0.28 + 0.12 * Math.sin(waveTime * 2.1);
       wakeMat.opacity = wakePulse;
@@ -1031,9 +951,9 @@ export async function buildNavalPortMap(
     setVisualSettings: (opts: MapVisualSettings) => {
       baseResult.setVisualSettings(opts);
       const nextOcean = getOceanAtmospherePreset(opts.lightingPreset);
-      seaMat.color.setHex(nextOcean.tint);
-      seaSkirtMat.color.copy(nextOcean.skirtTint);
-      oceanShader.update(nextOcean.shaderOptions);
+      seaHandle.setBaseColor(nextOcean.tint);
+      seaSkirtHandle.setBaseColor(nextOcean.skirtTint);
+      updateOceanUniformSet(oceanUniforms, nextOcean.shaderOptions);
       const showBeam = opts.lightingPreset === 'night' || opts.lightingPreset === 'sunset';
       beamGroup.visible = showBeam;
       beamMat.opacity = opts.lightingPreset === 'night' ? 0.26 : 0.16;

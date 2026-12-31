@@ -1,191 +1,512 @@
 import * as THREE from 'three';
+import {
+  MeshStandardNodeMaterial,
+  RenderPipeline,
+  type Node,
+  type NodeBuilder,
+  type TextureNode,
+  type UniformNode,
+  type WebGPURenderer,
+} from 'three/webgpu';
+import {
+  Fn,
+  If,
+  abs,
+  cameraPosition,
+  cameraViewMatrix,
+  clamp,
+  cos,
+  dot,
+  exp,
+  float,
+  floor,
+  fract,
+  length,
+  max,
+  min,
+  mix,
+  mrt,
+  normalView,
+  normalize,
+  output,
+  pass,
+  positionWorld,
+  pow,
+  renderOutput,
+  screenSize,
+  sin,
+  smoothstep,
+  sqrt,
+  step,
+  transformNormalByViewMatrix,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { bloom, type default as BloomNode } from 'three/addons/tsl/display/BloomNode.js';
+import { ao, type default as GTAONode } from 'three/addons/tsl/display/GTAONode.js';
+
+export interface TacticalPostParams {
+  distortion: number;
+  vignette: number;
+  flir: number;
+  gLoad: number;
+  heatHaze: number;
+  time: number;
+  highQuality: number;
+  casStrength: number;
+  motionBlur: number;
+  bloomEnabled: boolean;
+  bloomStrength: number;
+  bloomThreshold: number;
+  bloomRadius: number;
+  aoEnabled: boolean;
+  aoStrength: number;
+  aoSamples: number;
+}
+
+export interface TacticalRenderPipelineHandle {
+  pipeline: RenderPipeline;
+  update: (params: Partial<TacticalPostParams>) => void;
+  render: () => void;
+  dispose: () => void;
+}
+
+const LUMA_WEIGHTS = vec3(0.299, 0.587, 0.114);
+
+const tacHash12 = Fn(([pIn]: [Node<'vec2'>]) => {
+  const p3 = fract(vec3(pIn.x, pIn.y, pIn.x).mul(0.1031)).toVar();
+  p3.addAssign(dot(p3, vec3(p3.y, p3.z, p3.x).add(33.33)));
+  return fract(p3.x.add(p3.y).mul(p3.z));
+});
 
 /**
- * Unified, mobile-safe post-processing shader replacing the legacy FPV lens shader.
- * All expensive paths are uniform-gated so inactive features cost ~0 GPU cycles.
- *
- * Includes:
- *  - FPV barrel lens distortion
- *  - Afterburner heat-haze multi-frequency convective shimmer (chase view jet wake zone)
- *  - Contrast-Adaptive Sharpening (5-tap cross CAS, HDR-safe, bypassed in FLIR or when 0)
- *  - Speed-dependent peripheral radial motion blur (center reticle stays tack-sharp)
- *  - Military WHOT FLIR thermal imaging with symmetric cross-gradient edge enhancement, AGC grain & scanlines
- *  - Physiological G-LOC tunnel vision / grey-out (positive G) & redout (negative G)
+ * Safe view-space normal MRT node: uses full shading `normalView` on all meshes with
+ * vertex normals and gracefully falls back to `(0, 0, 1)` on normal-less primitives
+ * (lines, contrails, particles) so TSL never emits missing-attribute warnings.
+ */
+const safeNormalView = Fn((builder: NodeBuilder) => {
+  if (!builder.geometry || !builder.geometry.hasAttribute('normal')) {
+    return vec3(0.0, 0.0, 1.0);
+  }
+  return normalView;
+})();
+
+function getBloomTextureNode(bloomNode: BloomNode): TextureNode {
+  const runtimeNode = bloomNode as unknown as {
+    getTextureNode?: () => TextureNode;
+    getTexture?: () => TextureNode;
+  };
+  if (typeof runtimeNode.getTextureNode === 'function') {
+    return runtimeNode.getTextureNode();
+  }
+  return runtimeNode.getTexture!();
+}
+
+/**
+ * Builds a single-pass TSL `RenderPipeline` compatible with both WebGPU (WGSL) and
+ * WebGL 2 Fallback (GLSL 3.00):
+ *  - Single scene pass with optional normal MRT for half-resolution GTAO contact shadows
+ *  - Controlled high-threshold soft-knee HDR Bloom (sun never blows out into a yellow smear)
+ *  - Contrast-Adaptive Sharpening (5-tap cross CAS, HDR-safe)
+ *  - Speed-gated peripheral radial motion blur (zero stretch at low speed, crisp center reticle)
+ *  - AgX tone mapping & output color transform via `renderOutput`
+ *  - Military WHOT FLIR thermal imaging with symmetric 4-tap cross-gradient edge enhancement
+ *  - Afterburner convective heat-haze shimmer
+ *  - Physiological G-LOC (+G grey-out / tunnel vision and -G redout) — preserved in full
  *  - Optical vignette
  */
-export const TacticalPostShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    uDistortion: { value: 0.085 },
-    uVignette: { value: 0.28 },
-    uFlir: { value: 0.0 },
-    uGLoad: { value: 0.0 },
-    uHeatHaze: { value: 0.0 },
-    uTime: { value: 0.0 },
-    uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
-    uHighQuality: { value: 0.0 },
-    uCasStrength: { value: 0.0 }, // float 0.0..1.0 — Contrast-Adaptive Sharpening (0 = off / bypassed, disabled when uFlir > 0.5)
-    uMotionBlur: { value: 0.0 },  // float 0.0..1.0 — subtle radial speed-dependent motion blur (0 = off / bypassed, edge-weighted so center reticle stays crisp)
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+export function createTacticalRenderPipeline(
+  renderer: WebGPURenderer,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera
+): TacticalRenderPipelineHandle {
+  const uDistortion = uniform(0.0);
+  const uVignette = uniform(0.12);
+  const uFlir = uniform(0.0);
+  const uGLoad = uniform(0.0);
+  const uHeatHaze = uniform(0.0);
+  const uTime = uniform(0.0);
+  const uHighQuality = uniform(0.0);
+  const uCasStrength = uniform(0.24);
+  const uMotionBlur = uniform(0.0);
+  const uAoStrength = uniform(0.68);
+
+  const pipeline = new RenderPipeline(renderer);
+  pipeline.outputColorTransform = false;
+
+  let aoEnabled = true;
+  let bloomEnabled = false;
+  let bloomStrengthVal = 0.24;
+  let bloomThresholdVal = 1.45;
+  let bloomRadiusVal = 0.42;
+  let aoSamplesVal = 10;
+
+  let scenePass: ReturnType<typeof pass> | null = null;
+  let aoPass: GTAONode | null = null;
+  let bloomPass: BloomNode | null = null;
+
+  const computeWarpedUv = Fn(([baseUv]: [Node<'vec2'>]) => {
+    const centered = baseUv.mul(2.0).sub(1.0);
+    const r2 = dot(centered, centered);
+    const warped = centered.mul(float(1.0).add(uDistortion.mul(r2)));
+    const outUv = warped
+      .div(float(1.0).add(uDistortion.mul(1.15)))
+      .mul(0.5)
+      .add(0.5)
+      .toVar();
+
+    // Afterburner heat-haze multi-frequency convective wake shimmer
+    If(uHeatHaze.greaterThan(0.01), () => {
+      const wakeSpread = float(1.0).add(max(float(0.0), float(0.46).sub(baseUv.y)).mul(1.45));
+      const plumeDelta = vec2(
+        baseUv.x.sub(0.5).div(wakeSpread),
+        baseUv.y.sub(0.43).mul(1.38)
+      );
+      const plumeMask = exp(dot(plumeDelta, plumeDelta).mul(-13.5));
+      const lowerWake = float(1.0)
+        .sub(smoothstep(0.22, 0.68, baseUv.y))
+        .mul(smoothstep(0.02, 0.16, baseUv.y));
+      const mask = plumeMask.mul(lowerWake).mul(uHeatHaze);
+      const w1 = sin(baseUv.y.mul(138.0).sub(uTime.mul(30.0)).add(baseUv.x.mul(29.0)));
+      const w2 = cos(baseUv.x.mul(116.0).sub(uTime.mul(21.0)).sub(baseUv.y.mul(46.0)));
+      const w3 = sin(baseUv.y.mul(235.0).add(baseUv.x.mul(74.0)).sub(uTime.mul(41.0)));
+      const shimmer = vec2(
+        w1.mul(0.58).add(w3.mul(0.42)),
+        w2.mul(0.68).sub(w3.mul(0.32)).mul(0.56)
+      );
+      outUv.addAssign(shimmer.mul(mask.mul(0.0044)));
+    });
+
+    return clamp(outUv, vec2(0.001, 0.001), vec2(0.999, 0.999));
+  });
+
+  const disposeActivePasses = () => {
+    if (aoPass) {
+      aoPass.dispose();
+      aoPass = null;
     }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float uDistortion;
-    uniform float uVignette;
-    uniform float uFlir;
-    uniform float uGLoad;
-    uniform float uHeatHaze;
-    uniform float uTime;
-    uniform vec2 uTexelSize;
-    uniform float uHighQuality;
-    uniform float uCasStrength;
-    uniform float uMotionBlur;
-    varying vec2 vUv;
+    if (bloomPass) {
+      bloomPass.dispose();
+      bloomPass = null;
+    }
+    if (scenePass) {
+      scenePass.dispose();
+      scenePass = null;
+    }
+  };
 
-    float tacHash12(vec2 p) {
-      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-      p3 += dot(p3, p3.yzx + 33.33);
-      return fract((p3.x + p3.y) * p3.z);
+  const rebuildGraph = () => {
+    disposeActivePasses();
+
+    const nextScenePass = pass(scene, camera);
+    if (aoEnabled) {
+      nextScenePass.setMRT(
+        mrt({
+          output,
+          normal: safeNormalView,
+        })
+      );
+    }
+    scenePass = nextScenePass;
+
+    const scenePassColor = nextScenePass.getTextureNode('output');
+
+    let aoTexNode: TextureNode | null = null;
+    if (aoEnabled) {
+      const scenePassNormal = nextScenePass.getTextureNode('normal');
+      const scenePassDepth = nextScenePass.getTextureNode('depth');
+      const nextAo = ao(scenePassDepth, scenePassNormal, camera);
+      nextAo.resolutionScale = 0.5;
+      nextAo.radius.value = 1.65;
+      nextAo.thickness.value = 1.35;
+      nextAo.scale.value = 1.15;
+      nextAo.samples.value = aoSamplesVal;
+      aoPass = nextAo;
+      aoTexNode = nextAo.getTextureNode();
     }
 
-    void main() {
-      vec2 centered = vUv * 2.0 - 1.0;
-      float r2 = dot(centered, centered);
-      float dist = length(centered);
-      vec2 warped = centered * (1.0 + uDistortion * r2);
-      vec2 uv = (warped / (1.0 + uDistortion * 1.15)) * 0.5 + 0.5;
+    let bloomTexNode: TextureNode | null = null;
+    if (bloomEnabled) {
+      const nextBloom = bloom(
+        scenePassColor,
+        bloomStrengthVal,
+        bloomRadiusVal,
+        bloomThresholdVal
+      );
+      nextBloom.smoothWidth.value = 0.35;
+      bloomPass = nextBloom;
+      bloomTexNode = getBloomTextureNode(nextBloom);
+    }
 
-      // Afterburner heat-haze multi-frequency convective wake shimmer (zero extra texture fetches)
-      if (uHeatHaze > 0.01) {
-        float wakeSpread = 1.0 + max(0.0, 0.46 - vUv.y) * 1.45;
-        vec2 plumeDelta = vec2((vUv.x - 0.5) / wakeSpread, (vUv.y - 0.43) * 1.38);
-        float plumeMask = exp(-dot(plumeDelta, plumeDelta) * 13.5);
-        float lowerWake = (1.0 - smoothstep(0.22, 0.68, vUv.y)) * smoothstep(0.02, 0.16, vUv.y);
-        float mask = plumeMask * lowerWake * uHeatHaze;
-        float w1 = sin(vUv.y * 138.0 - uTime * 30.0 + vUv.x * 29.0);
-        float w2 = cos(vUv.x * 116.0 - uTime * 21.0 - vUv.y * 46.0);
-        float w3 = sin((vUv.y * 235.0 + vUv.x * 74.0) - uTime * 41.0);
-        vec2 shimmer = vec2(w1 * 0.58 + w3 * 0.42, (w2 * 0.68 - w3 * 0.32) * 0.56);
-        uv += shimmer * (0.0044 * mask);
+    // Stage 1: Linear HDR composite (warped scene + CAS + high-speed radial blur + half-res GTAO + controlled bloom)
+    const hdrComposite = Fn(() => {
+      const baseUv = uv();
+      const centered = baseUv.mul(2.0).sub(1.0);
+      const dist = length(centered);
+      const sampleUv = computeWarpedUv(baseUv);
+      const texel = vec2(1.0, 1.0).div(max(screenSize, vec2(1.0, 1.0)));
+
+      const colorRgba = scenePassColor.sample(sampleUv).toVar();
+      const rgb = colorRgba.rgb.toVar();
+
+      // 5-tap cross Contrast-Adaptive Sharpening (HDR-safe, bypassed when off or in FLIR)
+      If(uCasStrength.greaterThan(0.01).and(uFlir.lessThan(0.5)), () => {
+        const uvN = clamp(sampleUv.add(vec2(0.0, texel.y.negate())), vec2(0.001, 0.001), vec2(0.999, 0.999));
+        const uvS = clamp(sampleUv.add(vec2(0.0, texel.y)), vec2(0.001, 0.001), vec2(0.999, 0.999));
+        const uvW = clamp(sampleUv.add(vec2(texel.x.negate(), 0.0)), vec2(0.001, 0.001), vec2(0.999, 0.999));
+        const uvE = clamp(sampleUv.add(vec2(texel.x, 0.0)), vec2(0.001, 0.001), vec2(0.999, 0.999));
+
+        const tapN = scenePassColor.sample(uvN).rgb;
+        const tapS = scenePassColor.sample(uvS).rgb;
+        const tapW = scenePassColor.sample(uvW).rgb;
+        const tapE = scenePassColor.sample(uvE).rgb;
+        const tapC = rgb;
+
+        const lC = dot(tapC, LUMA_WEIGHTS);
+        const lN = dot(tapN, LUMA_WEIGHTS);
+        const lS = dot(tapS, LUMA_WEIGHTS);
+        const lW = dot(tapW, LUMA_WEIGHTS);
+        const lE = dot(tapE, LUMA_WEIGHTS);
+
+        const mnL = min(min(min(lW, lC), min(lE, lN)), lS);
+        const mxL = max(max(max(lW, lC), max(lE, lN)), lS);
+
+        const mnT = mnL.div(float(1.0).add(max(mnL, float(0.0))));
+        const mxT = mxL.div(float(1.0).add(max(mxL, float(0.0))));
+        const amp = sqrt(clamp(min(mnT, float(1.0).sub(mxT)).div(max(mxT, float(0.0001))), float(0.0), float(1.0)));
+        const w = amp.mul(-0.195).mul(clamp(uCasStrength, float(0.0), float(1.0)));
+
+        const sharpened = tapC
+          .add(tapN.add(tapS).add(tapW).add(tapE).mul(w))
+          .div(float(1.0).add(w.mul(4.0)));
+        const mnRGB = min(min(min(tapW, tapC), min(tapE, tapN)), tapS);
+        const mxRGB = max(max(max(tapW, tapC), max(tapE, tapN)), tapS);
+        rgb.assign(max(clamp(sharpened, mnRGB.mul(0.9), mxRGB.mul(1.1)), vec3(0.0, 0.0, 0.0)));
+      });
+
+      // High-speed peripheral radial motion blur (edge-weighted; center HUD & aircraft stay crisp)
+      If(uMotionBlur.greaterThan(0.01).and(uFlir.lessThan(0.5)), () => {
+        const edgeWeight = smoothstep(0.32, 1.0, dist);
+        If(edgeWeight.greaterThan(0.001), () => {
+          const mbStrength = clamp(uMotionBlur, float(0.0), float(1.0));
+          const radialStep = centered.mul(mbStrength.mul(edgeWeight).mul(0.011));
+          const mb1 = scenePassColor.sample(
+            clamp(sampleUv.sub(radialStep.mul(0.35)), vec2(0.001, 0.001), vec2(0.999, 0.999))
+          ).rgb;
+          const mb2 = scenePassColor.sample(
+            clamp(sampleUv.sub(radialStep.mul(0.72)), vec2(0.001, 0.001), vec2(0.999, 0.999))
+          ).rgb;
+          const mb3 = scenePassColor.sample(
+            clamp(sampleUv.sub(radialStep.mul(1.1)), vec2(0.001, 0.001), vec2(0.999, 0.999))
+          ).rgb;
+          const radialAccum = rgb
+            .mul(0.46)
+            .add(mb1.mul(0.25))
+            .add(mb2.mul(0.18))
+            .add(mb3.mul(0.11));
+          rgb.assign(mix(rgb, radialAccum, smoothstep(0.0, 0.35, edgeWeight)));
+        });
+      });
+
+      // Half-resolution GTAO contact shadow modulation with 5-tap edge-preserving cross filter
+      if (aoTexNode) {
+        const aoStep = texel.mul(2.0);
+        const aoC = aoTexNode.sample(sampleUv).r;
+        const aoN = aoTexNode.sample(clamp(sampleUv.add(vec2(0.0, aoStep.y.negate())), vec2(0.001, 0.001), vec2(0.999, 0.999))).r;
+        const aoS = aoTexNode.sample(clamp(sampleUv.add(vec2(0.0, aoStep.y)), vec2(0.001, 0.001), vec2(0.999, 0.999))).r;
+        const aoW = aoTexNode.sample(clamp(sampleUv.add(vec2(aoStep.x.negate(), 0.0)), vec2(0.001, 0.001), vec2(0.999, 0.999))).r;
+        const aoE = aoTexNode.sample(clamp(sampleUv.add(vec2(aoStep.x, 0.0)), vec2(0.001, 0.001), vec2(0.999, 0.999))).r;
+
+        const wN = float(1.0).div(float(1.0).add(abs(aoN.sub(aoC)).mul(6.0)));
+        const wS = float(1.0).div(float(1.0).add(abs(aoS.sub(aoC)).mul(6.0)));
+        const wW = float(1.0).div(float(1.0).add(abs(aoW.sub(aoC)).mul(6.0)));
+        const wE = float(1.0).div(float(1.0).add(abs(aoE.sub(aoC)).mul(6.0)));
+        const wSum = float(1.5).add(wN).add(wS).add(wW).add(wE);
+        const aoSmooth = clamp(
+          aoC.mul(1.5).add(aoN.mul(wN)).add(aoS.mul(wS)).add(aoW.mul(wW)).add(aoE.mul(wE)).div(wSum),
+          float(0.0),
+          float(1.0)
+        );
+
+        // Protect bright emissive lights, explosions, and sky sun core from AO darkening
+        const hdrLuma = dot(rgb, LUMA_WEIGHTS);
+        const emissiveProtect = smoothstep(1.0, 2.4, hdrLuma);
+        const aoMod = mix(float(1.0), aoSmooth, uAoStrength.mul(float(1.0).sub(emissiveProtect)));
+        const aoApplied = mix(aoMod, float(1.0), step(0.5, uFlir));
+        rgb.mulAssign(aoApplied);
       }
 
-      uv = clamp(uv, 0.001, 0.999);
-      vec4 color = texture2D(tDiffuse, uv);
-      const vec3 lumaWeights = vec3(0.299, 0.587, 0.114);
-
-      // Contrast-Adaptive Sharpening (5-tap cross CAS, HDR-safe, bypassed when off or in FLIR)
-      if (uCasStrength > 0.01 && uFlir < 0.5) {
-        vec2 tx = uTexelSize;
-        vec3 tapN = texture2D(tDiffuse, clamp(uv + vec2(0.0, -tx.y), 0.001, 0.999)).rgb;
-        vec3 tapS = texture2D(tDiffuse, clamp(uv + vec2(0.0,  tx.y), 0.001, 0.999)).rgb;
-        vec3 tapW = texture2D(tDiffuse, clamp(uv + vec2(-tx.x, 0.0), 0.001, 0.999)).rgb;
-        vec3 tapE = texture2D(tDiffuse, clamp(uv + vec2( tx.x, 0.0), 0.001, 0.999)).rgb;
-        vec3 tapC = color.rgb;
-
-        float lC = dot(tapC, lumaWeights);
-        float lN = dot(tapN, lumaWeights);
-        float lS = dot(tapS, lumaWeights);
-        float lW = dot(tapW, lumaWeights);
-        float lE = dot(tapE, lumaWeights);
-
-        float mnL = min(min(min(lW, lC), min(lE, lN)), lS);
-        float mxL = max(max(max(lW, lC), max(lE, lN)), lS);
-
-        // Reinhard-compressed bounds keep adaptive weight stable for both LDR and HDR linear buffers
-        float mnT = mnL / (1.0 + max(mnL, 0.0));
-        float mxT = mxL / (1.0 + max(mxL, 0.0));
-        float amp = sqrt(clamp(min(mnT, 1.0 - mxT) / max(mxT, 0.0001), 0.0, 1.0));
-        float w = amp * (-0.195) * clamp(uCasStrength, 0.0, 1.0);
-
-        vec3 sharpened = (tapC + (tapN + tapS + tapW + tapE) * w) / (1.0 + 4.0 * w);
-        vec3 mnRGB = min(min(min(tapW, tapC), min(tapE, tapN)), tapS);
-        vec3 mxRGB = max(max(max(tapW, tapC), max(tapE, tapN)), tapS);
-        color.rgb = max(clamp(sharpened, mnRGB * 0.90, mxRGB * 1.10), vec3(0.0));
+      // Controlled high-threshold soft-knee HDR Bloom (suppressed in FLIR)
+      if (bloomTexNode) {
+        const bloomSample = bloomTexNode.sample(sampleUv).rgb;
+        const bloomWeight = float(1.0).sub(step(0.5, uFlir));
+        rgb.addAssign(bloomSample.mul(bloomWeight));
       }
 
-      // Speed-dependent peripheral radial motion blur (edge-weighted so center reticle stays tack-sharp)
-      if (uMotionBlur > 0.01 && uFlir < 0.5) {
-        float edgeWeight = smoothstep(0.18, 1.0, dist);
-        if (edgeWeight > 0.001) {
-          float mbStrength = clamp(uMotionBlur, 0.0, 1.0);
-          vec2 radialStep = centered * (0.016 * mbStrength * edgeWeight);
-          vec3 mb1 = texture2D(tDiffuse, clamp(uv - radialStep * 0.35, 0.001, 0.999)).rgb;
-          vec3 mb2 = texture2D(tDiffuse, clamp(uv - radialStep * 0.72, 0.001, 0.999)).rgb;
-          vec3 mb3 = texture2D(tDiffuse, clamp(uv - radialStep * 1.10, 0.001, 0.999)).rgb;
-          vec3 radialAccum = color.rgb * 0.42 + mb1 * 0.26 + mb2 * 0.20 + mb3 * 0.12;
-          color.rgb = mix(color.rgb, radialAccum, smoothstep(0.0, 0.28, edgeWeight));
-        }
-      }
+      return vec4(max(rgb, vec3(0.0, 0.0, 0.0)), float(1.0));
+    })();
 
-      // Upgraded WHOT FLIR thermal imaging mode
-      if (uFlir > 0.5) {
-        float lumRaw = dot(color.rgb, lumaWeights);
-        float lum = lumRaw / (1.0 + max(lumRaw, 0.0) * 0.38);
+    // Stage 2: AgX tone mapping + exposure + output color space transform
+    const tonemapped = renderOutput(hdrComposite);
 
-        // Symmetric 4-tap cross-gradient thermal edge sharpening (no directional halo bias)
-        vec2 stepUv = uTexelSize * mix(1.0, 1.35, uHighQuality);
-        float lumR = dot(texture2D(tDiffuse, clamp(uv + vec2( stepUv.x, 0.0), 0.001, 0.999)).rgb, lumaWeights);
-        float lumL = dot(texture2D(tDiffuse, clamp(uv + vec2(-stepUv.x, 0.0), 0.001, 0.999)).rgb, lumaWeights);
-        float lumU = dot(texture2D(tDiffuse, clamp(uv + vec2(0.0,  stepUv.y), 0.001, 0.999)).rgb, lumaWeights);
-        float lumD = dot(texture2D(tDiffuse, clamp(uv + vec2(0.0, -stepUv.y), 0.001, 0.999)).rgb, lumaWeights);
-        lumR /= (1.0 + max(lumR, 0.0) * 0.38);
-        lumL /= (1.0 + max(lumL, 0.0) * 0.38);
-        lumU /= (1.0 + max(lumU, 0.0) * 0.38);
-        lumD /= (1.0 + max(lumD, 0.0) * 0.38);
-        float edge = (lum - 0.25 * (lumR + lumL + lumU + lumD)) * 2.65;
+    // Stage 3: Display-space tactical overlays (WHOT FLIR, G-LOC blackout/redout, optical vignette)
+    const finalComposite = Fn(() => {
+      const baseUv = uv();
+      const centered = baseUv.mul(2.0).sub(1.0);
+      const dist = length(centered);
+      const sampleUv = computeWarpedUv(baseUv);
+      const texel = vec2(1.0, 1.0).div(max(screenSize, vec2(1.0, 1.0)));
 
-        // Crisp thermal separation curve + bright hot-emitter emphasis
-        float hot = smoothstep(0.04, 0.84, lum + edge * 0.72);
-        hot = pow(max(hot, 0.0001), 0.84);
-        hot = clamp(hot + smoothstep(0.68, 1.05, lumRaw) * 0.22, 0.0, 1.0);
+      const outRgb = tonemapped.rgb.toVar();
 
-        // Subtle AGC micro-grain and fine targeting-pod scanlines
-        float scan = 0.962 + 0.038 * sin(vUv.y * 880.0 + uTime * 3.8);
-        float grain = (tacHash12(floor(vUv * 460.0) + fract(uTime * 17.3)) - 0.5) * 0.038;
-        float thermal = clamp((hot + grain) * scan, 0.0, 1.0);
+      // Upgraded military WHOT FLIR thermal imaging (reads linear HDR scene luminance directly)
+      If(uFlir.greaterThan(0.5), () => {
+        const rawRgb = scenePassColor.sample(sampleUv).rgb;
+        const lumRaw = dot(rawRgb, LUMA_WEIGHTS);
+        const lum = lumRaw.div(float(1.0).add(max(lumRaw, float(0.0)).mul(0.38)));
 
-        // Subtle military WHOT phosphor tint with deep cool shadow floor
-        vec3 coldFloor = vec3(0.014, 0.024, 0.028);
-        vec3 hotPhosphor = vec3(0.94, 1.0, 0.965);
-        color.rgb = mix(coldFloor, hotPhosphor, thermal);
-      }
+        const stepUv = texel.mul(mix(float(1.0), float(1.35), uHighQuality));
+        const rawR = scenePassColor.sample(clamp(sampleUv.add(vec2(stepUv.x, 0.0)), vec2(0.001, 0.001), vec2(0.999, 0.999))).rgb;
+        const rawL = scenePassColor.sample(clamp(sampleUv.sub(vec2(stepUv.x, 0.0)), vec2(0.001, 0.001), vec2(0.999, 0.999))).rgb;
+        const rawU = scenePassColor.sample(clamp(sampleUv.add(vec2(0.0, stepUv.y)), vec2(0.001, 0.001), vec2(0.999, 0.999))).rgb;
+        const rawD = scenePassColor.sample(clamp(sampleUv.sub(vec2(0.0, stepUv.y)), vec2(0.001, 0.001), vec2(0.999, 0.999))).rgb;
 
-      // Physiological G-LOC tunnel vision / grey-out (+) and redout (-)
-      float absG = abs(uGLoad);
-      if (absG > 0.01) {
-        float pulse = 0.955 + 0.045 * sin(uTime * 5.4 + sin(uTime * 2.7) * 0.4);
-        if (uGLoad > 0.0) {
-          float strain = clamp(uGLoad, 0.0, 1.0);
-          float luma = dot(color.rgb, lumaWeights);
-          float desatMask = smoothstep(0.16, 1.10, dist) * strain * 0.90;
-          color.rgb = mix(color.rgb, vec3(luma * 0.90), desatMask);
+        const lumR0 = dot(rawR, LUMA_WEIGHTS);
+        const lumL0 = dot(rawL, LUMA_WEIGHTS);
+        const lumU0 = dot(rawU, LUMA_WEIGHTS);
+        const lumD0 = dot(rawD, LUMA_WEIGHTS);
 
-          float inner = mix(1.18, 0.32, strain) * pulse;
-          float outer = inner + mix(0.54, 0.40, strain);
-          float tunnel = 1.0 - smoothstep(inner, outer, dist);
-          color.rgb *= mix(1.0 - strain * 0.93, 1.0, tunnel);
-        } else {
-          float redStrain = clamp(-uGLoad, 0.0, 1.0);
-          float redMask = smoothstep(0.20, 1.22, dist) * redStrain * 0.76 * pulse;
-          float coreFlush = redStrain * 0.14 * pulse;
-          color.rgb = mix(color.rgb, vec3(0.52, 0.035, 0.025), clamp(redMask + coreFlush, 0.0, 0.86));
-        }
-      }
+        const lumR = lumR0.div(float(1.0).add(max(lumR0, float(0.0)).mul(0.38)));
+        const lumL = lumL0.div(float(1.0).add(max(lumL0, float(0.0)).mul(0.38)));
+        const lumU = lumU0.div(float(1.0).add(max(lumU0, float(0.0)).mul(0.38)));
+        const lumD = lumD0.div(float(1.0).add(max(lumD0, float(0.0)).mul(0.38)));
+
+        const edge = lum.sub(lumR.add(lumL).add(lumU).add(lumD).mul(0.25)).mul(2.65);
+
+        const hot0 = smoothstep(0.04, 0.84, lum.add(edge.mul(0.72)));
+        const hot1 = pow(max(hot0, float(0.0001)), float(0.84));
+        const hot = clamp(hot1.add(smoothstep(0.68, 1.05, lumRaw).mul(0.22)), float(0.0), float(1.0));
+
+        const scan = float(0.962).add(sin(baseUv.y.mul(880.0).add(uTime.mul(3.8))).mul(0.038));
+        const grainSeed = floor(baseUv.mul(460.0)).add(fract(uTime.mul(17.3)));
+        const grain = tacHash12(grainSeed).sub(0.5).mul(0.038);
+        const thermal = clamp(hot.add(grain).mul(scan), float(0.0), float(1.0));
+
+        const coldFloor = vec3(0.035, 0.055, 0.062);
+        const hotPhosphor = vec3(0.94, 0.99, 0.96);
+        outRgb.assign(mix(coldFloor, hotPhosphor, thermal));
+      });
+
+      // Physiological G-LOC tunnel vision / grey-out (+G) and redout (-G) — preserved in full
+      const absG = abs(uGLoad);
+      If(absG.greaterThan(0.01), () => {
+        const pulse = float(0.955).add(
+          sin(uTime.mul(5.4).add(sin(uTime.mul(2.7)).mul(0.4))).mul(0.045)
+        );
+        If(uGLoad.greaterThan(0.0), () => {
+          const strain = clamp(uGLoad, float(0.0), float(1.0));
+          const luma = dot(outRgb, LUMA_WEIGHTS);
+          const desatMask = smoothstep(0.16, 1.1, dist).mul(strain).mul(0.9);
+          outRgb.assign(mix(outRgb, vec3(luma.mul(0.9), luma.mul(0.9), luma.mul(0.9)), desatMask));
+
+          const inner = mix(float(1.18), float(0.32), strain).mul(pulse);
+          const outer = inner.add(mix(float(0.54), float(0.4), strain));
+          const tunnel = float(1.0).sub(smoothstep(inner, outer, dist));
+          outRgb.mulAssign(mix(float(1.0).sub(strain.mul(0.93)), float(1.0), tunnel));
+        }).Else(() => {
+          const redStrain = clamp(uGLoad.negate(), float(0.0), float(1.0));
+          const redMask = smoothstep(0.2, 1.22, dist).mul(redStrain).mul(0.76).mul(pulse);
+          const coreFlush = redStrain.mul(0.14).mul(pulse);
+          outRgb.assign(
+            mix(
+              outRgb,
+              vec3(0.62, 0.055, 0.042),
+              clamp(redMask.add(coreFlush), float(0.0), float(0.86))
+            )
+          );
+        });
+      });
 
       // Optical vignette
-      float vig = 1.0 - smoothstep(0.42, 1.38, dist);
-      color.rgb *= mix(1.0 - uVignette, 1.0, vig);
+      const vig = float(1.0).sub(smoothstep(0.42, 1.38, dist));
+      outRgb.mulAssign(mix(float(1.0).sub(uVignette), float(1.0), vig));
 
-      gl_FragColor = color;
+      return vec4(clamp(outRgb, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), float(1.0));
+    })();
+
+    pipeline.outputNode = finalComposite;
+    pipeline.needsUpdate = true;
+  };
+
+  rebuildGraph();
+
+  const update = (params: Partial<TacticalPostParams>) => {
+    if (params.distortion !== undefined) uDistortion.value = params.distortion;
+    if (params.vignette !== undefined) uVignette.value = params.vignette;
+    if (params.flir !== undefined) uFlir.value = params.flir;
+    if (params.gLoad !== undefined) uGLoad.value = params.gLoad;
+    if (params.heatHaze !== undefined) uHeatHaze.value = params.heatHaze;
+    if (params.time !== undefined) uTime.value = params.time;
+    if (params.highQuality !== undefined) uHighQuality.value = params.highQuality;
+    if (params.casStrength !== undefined) uCasStrength.value = params.casStrength;
+    if (params.motionBlur !== undefined) uMotionBlur.value = params.motionBlur;
+    if (params.aoStrength !== undefined) uAoStrength.value = params.aoStrength;
+
+    let needsRebuild = false;
+
+    if (params.aoEnabled !== undefined && params.aoEnabled !== aoEnabled) {
+      aoEnabled = params.aoEnabled;
+      needsRebuild = true;
     }
-  `,
-};
+    if (params.bloomEnabled !== undefined && params.bloomEnabled !== bloomEnabled) {
+      bloomEnabled = params.bloomEnabled;
+      needsRebuild = true;
+    }
+    if (params.bloomStrength !== undefined) {
+      bloomStrengthVal = params.bloomStrength;
+      if (bloomPass) bloomPass.strength.value = bloomStrengthVal;
+    }
+    if (params.bloomThreshold !== undefined) {
+      bloomThresholdVal = params.bloomThreshold;
+      if (bloomPass) bloomPass.threshold.value = bloomThresholdVal;
+    }
+    if (params.bloomRadius !== undefined) {
+      bloomRadiusVal = params.bloomRadius;
+      if (bloomPass) bloomPass.radius.value = bloomRadiusVal;
+    }
+    if (params.aoSamples !== undefined) {
+      aoSamplesVal = params.aoSamples;
+      if (aoPass) aoPass.samples.value = aoSamplesVal;
+    }
+
+    if (needsRebuild) {
+      rebuildGraph();
+    }
+  };
+
+  const render = () => {
+    pipeline.render();
+  };
+
+  const dispose = () => {
+    disposeActivePasses();
+    pipeline.dispose();
+  };
+
+  return {
+    pipeline,
+    update,
+    render,
+    dispose,
+  };
+}
+
+// ============================================================================
+// TSL Ocean Surface Material (MeshStandardNodeMaterial — WebGPU + WebGL 2)
+// ============================================================================
 
 export interface OceanMaterialOptions {
   sunDir?: THREE.Vector3 | { value: THREE.Vector3 };
@@ -196,16 +517,20 @@ export interface OceanMaterialOptions {
   fresnelStrength?: number | { value: number };
 }
 
-export interface OceanShaderHandle {
-  uniforms: {
-    uOceanTime: { value: number };
-    uOceanSheen: { value: THREE.Color };
-    uOceanSunDir: { value: THREE.Vector3 };
-    uOceanSunColor: { value: THREE.Color };
-    uOceanSunSpecStrength: { value: number };
-    uOceanHorizonColor: { value: THREE.Color };
-    uOceanFresnelStrength: { value: number };
-  };
+export interface OceanUniformSet {
+  uTime: UniformNode<'float'>;
+  uSheen: UniformNode<'color'>;
+  uSunDir: UniformNode<'vec3'>;
+  uSunColor: UniformNode<'color'>;
+  uSunSpecStrength: UniformNode<'float'>;
+  uHorizonColor: UniformNode<'color'>;
+  uFresnelStrength: UniformNode<'float'>;
+}
+
+export interface OceanMaterialHandle {
+  material: MeshStandardNodeMaterial;
+  uniforms: OceanUniformSet;
+  setBaseColor: (colorHex: THREE.ColorRepresentation) => void;
   update: (next: OceanMaterialOptions) => void;
 }
 
@@ -213,204 +538,260 @@ function isUniformRef<T>(v: unknown): v is { value: T } {
   return typeof v === 'object' && v !== null && 'value' in v;
 }
 
-function toColorUniform(
+function resolveColor(
   input: THREE.ColorRepresentation | { value: THREE.Color } | undefined,
   fallbackHex: THREE.ColorRepresentation
-): { value: THREE.Color } {
-  if (isUniformRef<THREE.Color>(input)) return input;
-  return { value: new THREE.Color(input !== undefined ? input : fallbackHex) };
+): THREE.Color {
+  if (isUniformRef<THREE.Color>(input)) return input.value.clone();
+  return new THREE.Color(input !== undefined ? input : fallbackHex);
 }
 
-function toVec3Uniform(
+function resolveVec3(
   input: THREE.Vector3 | { value: THREE.Vector3 } | undefined,
   fallback: THREE.Vector3
-): { value: THREE.Vector3 } {
-  if (isUniformRef<THREE.Vector3>(input)) return input;
-  return { value: (input ? input.clone() : fallback.clone()).normalize() };
+): THREE.Vector3 {
+  if (isUniformRef<THREE.Vector3>(input)) return input.value.clone().normalize();
+  return (input ? input.clone() : fallback.clone()).normalize();
 }
 
-function toNumberUniform(
+function resolveNumber(
   input: number | { value: number } | undefined,
   fallback: number
-): { value: number } {
-  if (isUniformRef<number>(input)) return input;
-  return { value: input !== undefined ? input : fallback };
+): number {
+  if (isUniformRef<number>(input)) return input.value;
+  return input !== undefined ? input : fallback;
+}
+
+export function createOceanUniformSet(
+  sheenColorHex: THREE.ColorRepresentation = 0x9bd3f5,
+  options?: OceanMaterialOptions
+): OceanUniformSet {
+  return {
+    uTime: uniform(0.0),
+    uSheen: uniform(resolveColor(options?.sheenColor, sheenColorHex)),
+    uSunDir: uniform(resolveVec3(options?.sunDir, new THREE.Vector3(-0.35, 0.22, -0.9))),
+    uSunColor: uniform(resolveColor(options?.sunColor, 0xffd7a8)),
+    uSunSpecStrength: uniform(resolveNumber(options?.sunSpecStrength, 0.95)),
+    uHorizonColor: uniform(resolveColor(options?.horizonColor, sheenColorHex)),
+    uFresnelStrength: uniform(resolveNumber(options?.fresnelStrength, 0.68)),
+  };
+}
+
+export function updateOceanUniformSet(
+  uniforms: OceanUniformSet,
+  next: OceanMaterialOptions
+): void {
+  if (next.sunDir !== undefined) {
+    const v = isUniformRef<THREE.Vector3>(next.sunDir) ? next.sunDir.value : next.sunDir;
+    uniforms.uSunDir.value.copy(v).normalize();
+  }
+  if (next.sheenColor !== undefined) {
+    const c = isUniformRef<THREE.Color>(next.sheenColor) ? next.sheenColor.value : next.sheenColor;
+    uniforms.uSheen.value.set(c);
+  }
+  if (next.sunColor !== undefined) {
+    const c = isUniformRef<THREE.Color>(next.sunColor) ? next.sunColor.value : next.sunColor;
+    uniforms.uSunColor.value.set(c);
+  }
+  if (next.sunSpecStrength !== undefined) {
+    uniforms.uSunSpecStrength.value = isUniformRef<number>(next.sunSpecStrength)
+      ? next.sunSpecStrength.value
+      : next.sunSpecStrength;
+  }
+  if (next.horizonColor !== undefined) {
+    const c = isUniformRef<THREE.Color>(next.horizonColor) ? next.horizonColor.value : next.horizonColor;
+    uniforms.uHorizonColor.value.set(c);
+  }
+  if (next.fresnelStrength !== undefined) {
+    uniforms.uFresnelStrength.value = isUniformRef<number>(next.fresnelStrength)
+      ? next.fresnelStrength.value
+      : next.fresnelStrength;
+  }
 }
 
 /**
- * Enhances a Three.js MeshStandardMaterial sea surface with lightweight multi-scale
- * animated wave normal ripples, subtle foam crests, Schlick Fresnel grazing sky/horizon
- * reflection, and directional GGX/Blinn-Phong sun/moon specular glitter across the water.
- * Uses zero extra render targets or textures for mobile GPU compatibility.
+ * Builds a pure TSL `MeshStandardNodeMaterial` for realistic ocean water (WebGPU & WebGL 2):
+ *  - 4-layer animated multi-scale wave normal ripples with distance LOD fade
+ *  - Crest shading, backlit subsurface scatter glow, and cellular broken whitecap foam
+ *  - Schlick Fresnel grazing sky/horizon reflection
+ *  - Tight GGX + broad solar/lunar specular glitter path across the water
  */
-export function enhanceOceanMaterial(
-  material: THREE.MeshStandardMaterial,
-  timeUniform: { value: number },
-  sheenColorHex: THREE.ColorRepresentation = 0x9bd3f5,
-  options?: OceanMaterialOptions
-): OceanShaderHandle {
-  const uniforms: OceanShaderHandle['uniforms'] = {
-    uOceanTime: timeUniform,
-    uOceanSheen: toColorUniform(options?.sheenColor, sheenColorHex),
-    uOceanSunDir: toVec3Uniform(options?.sunDir, new THREE.Vector3(-0.35, 0.22, -0.9)),
-    uOceanSunColor: toColorUniform(options?.sunColor, 0xffd7a8),
-    uOceanSunSpecStrength: toNumberUniform(options?.sunSpecStrength, 0.9),
-    uOceanHorizonColor: toColorUniform(options?.horizonColor, sheenColorHex),
-    uOceanFresnelStrength: toNumberUniform(options?.fresnelStrength, 0.65),
+export function createOceanNodeMaterial(params: {
+  baseColor: THREE.ColorRepresentation;
+  roughness?: number;
+  metalness?: number;
+  envMapIntensity?: number;
+  sharedUniforms?: OceanUniformSet;
+  sheenColor?: THREE.ColorRepresentation;
+  options?: OceanMaterialOptions;
+}): OceanMaterialHandle {
+  const uniforms =
+    params.sharedUniforms ??
+    createOceanUniformSet(params.sheenColor ?? 0x9bd3f5, params.options);
+
+  const uBaseColor = uniform(new THREE.Color(params.baseColor));
+  const baseRoughness = params.roughness ?? 0.14;
+
+  const material = new MeshStandardNodeMaterial({
+    color: params.baseColor,
+    roughness: baseRoughness,
+    metalness: params.metalness ?? 0.18,
+    envMapIntensity: params.envMapIntensity ?? 1.45,
+  });
+
+  // Shared wave evaluation helper (evaluated cleanly in fragment stage)
+  const computeWaveState = () => {
+    const owPos = positionWorld.xz;
+    const viewVecW = cameraPosition.sub(positionWorld);
+    const camDist = length(viewVecW);
+    const viewDirW = viewVecW.div(max(camDist, float(0.001)));
+
+    const detailFade = float(1.0).sub(smoothstep(180.0, 1450.0, camDist));
+    const midFade = float(1.0).sub(smoothstep(650.0, 3200.0, camDist));
+
+    const t = uniforms.uTime;
+    const p1 = owPos.x.mul(0.021).add(owPos.y.mul(0.015)).add(t.mul(0.74));
+    const p2 = owPos.x.mul(-0.016).add(owPos.y.mul(0.029)).sub(t.mul(0.58));
+    const p3 = owPos.x.mul(0.068).sub(owPos.y.mul(0.044)).add(t.mul(1.34));
+    const p4 = owPos.x.mul(0.148).add(owPos.y.mul(0.118)).sub(t.mul(2.08));
+
+    const w1 = sin(p1);
+    const c1 = cos(p1);
+    const w2 = sin(p2);
+    const c2 = cos(p2);
+    const w3 = sin(p3);
+    const c3 = cos(p3);
+    const w4 = sin(p4);
+    const c4 = cos(p4);
+
+    const slopeX = c1
+      .mul(0.056)
+      .sub(c2.mul(0.038))
+      .add(c3.mul(0.068).mul(midFade))
+      .add(c4.mul(0.052).mul(detailFade));
+    const slopeZ = c1
+      .mul(0.038)
+      .add(c2.mul(0.058))
+      .sub(c3.mul(0.046).mul(midFade))
+      .add(c4.mul(0.042).mul(detailFade));
+
+    const worldNormal = normalize(vec3(slopeX.negate(), float(1.0), slopeZ.negate()));
+
+    const waveH = float(0.5).add(
+      w1
+        .mul(0.42)
+        .add(w2.mul(0.3))
+        .add(w3.mul(0.2).mul(midFade))
+        .add(w4.mul(0.08).mul(detailFade))
+        .mul(0.5)
+    );
+
+    const crest = smoothstep(0.71, 0.96, waveH).mul(float(0.42).add(midFade.mul(0.58)));
+    const foamBreakup = smoothstep(
+      0.26,
+      0.86,
+      float(0.5).add(sin(owPos.x.mul(0.24).sub(owPos.y.mul(0.19)).add(w3.mul(2.2))).mul(0.5))
+    );
+    const foam = crest.mul(float(0.32).add(foamBreakup.mul(0.68)));
+
+    return {
+      camDist,
+      viewDirW,
+      worldNormal,
+      waveH,
+      foam,
+      w3,
+      w4,
+    };
   };
 
-  material.customProgramCacheKey = () => 'tactical-ocean-v2';
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uOceanTime = uniforms.uOceanTime;
-    shader.uniforms.uOceanSheen = uniforms.uOceanSheen;
-    shader.uniforms.uOceanSunDir = uniforms.uOceanSunDir;
-    shader.uniforms.uOceanSunColor = uniforms.uOceanSunColor;
-    shader.uniforms.uOceanSunSpecStrength = uniforms.uOceanSunSpecStrength;
-    shader.uniforms.uOceanHorizonColor = uniforms.uOceanHorizonColor;
-    shader.uniforms.uOceanFresnelStrength = uniforms.uOceanFresnelStrength;
+  // Multi-layer animated normal ripple (transformed cleanly from world space into view space)
+  material.normalNode = Fn(() => {
+    const { worldNormal } = computeWaveState();
+    return normalize(transformNormalByViewMatrix(worldNormal, cameraViewMatrix));
+  })();
 
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        /* glsl */ `
-        #include <common>
-        varying vec3 vOceanWorldPos;
-        `
-      )
-      .replace(
-        '#include <project_vertex>',
-        /* glsl */ `
-        #include <project_vertex>
-        vOceanWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
-        `
-      );
+  // Albedo: deep ocean base + wave crest lift + broken whitecap foam
+  material.colorNode = Fn(() => {
+    const { waveH, foam } = computeWaveState();
+    const shaded = mix(
+      uBaseColor.mul(0.86),
+      uBaseColor.mul(1.26).add(uniforms.uSheen.mul(0.08)),
+      smoothstep(0.34, 0.84, waveH)
+    );
+    const foamCol = mix(uniforms.uSheen, vec3(0.92, 0.96, 1.0), float(0.58));
+    return mix(shaded, foamCol, foam.mul(0.34));
+  })();
 
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        /* glsl */ `
-        #include <common>
-        uniform float uOceanTime;
-        uniform vec3 uOceanSheen;
-        uniform vec3 uOceanSunDir;
-        uniform vec3 uOceanSunColor;
-        uniform float uOceanSunSpecStrength;
-        uniform vec3 uOceanHorizonColor;
-        uniform float uOceanFresnelStrength;
-        varying vec3 vOceanWorldPos;
-        `
-      )
-      .replace(
-        '#include <normal_fragment_maps>',
-        /* glsl */ `
-        #include <normal_fragment_maps>
-        vec2 owPos = vOceanWorldPos.xz;
-        vec3 oViewVecW = cameraPosition - vOceanWorldPos;
-        float oCamDist = length( oViewVecW );
-        vec3 oViewDirW = oViewVecW / max( oCamDist, 0.001 );
-        float oDetailFade = 1.0 - smoothstep( 180.0, 1400.0, oCamDist );
-        float oMidFade = 1.0 - smoothstep( 650.0, 3200.0, oCamDist );
+  // Glossy liquid troughs transitioning to matte frothy whitecaps
+  material.roughnessNode = Fn(() => {
+    const { foam, waveH } = computeWaveState();
+    const waveRgh = float(baseRoughness).add(smoothstep(0.2, 0.85, waveH).mul(0.05));
+    return clamp(mix(waveRgh, float(0.68), foam.mul(0.72)), float(0.06), float(0.78));
+  })();
 
-        float oP1 = owPos.x * 0.022 + owPos.y * 0.015 + uOceanTime * 0.72;
-        float oP2 = owPos.x * -0.016 + owPos.y * 0.029 - uOceanTime * 0.58;
-        float oP3 = owPos.x * 0.068 - owPos.y * 0.044 + uOceanTime * 1.32;
-        float oP4 = owPos.x * 0.145 + owPos.y * 0.118 - uOceanTime * 2.05;
+  // Schlick Fresnel horizon/sky reflection + backlit SSS crest glow + GGX solar/lunar glitter ribbon
+  material.emissiveNode = Fn(() => {
+    const { camDist, viewDirW, worldNormal, waveH, foam, w3, w4 } = computeWaveState();
 
-        float oW1 = sin( oP1 );
-        float oC1 = cos( oP1 );
-        float oW2 = sin( oP2 );
-        float oC2 = cos( oP2 );
-        float oW3 = sin( oP3 );
-        float oC3 = cos( oP3 );
-        float oW4 = sin( oP4 );
-        float oC4 = cos( oP4 );
+    const ndotv = clamp(dot(worldNormal, viewDirW), float(0.0), float(1.0));
+    const om = float(1.0).sub(ndotv);
+    const om2 = om.mul(om);
+    const fresnel = float(0.02).add(om2.mul(om2).mul(om).mul(0.98));
 
-        float oSlopeX = oC1 * 0.052 - oC2 * 0.036 + oC3 * 0.062 * oMidFade + oC4 * 0.046 * oDetailFade;
-        float oSlopeZ = oC1 * 0.035 + oC2 * 0.054 - oC3 * 0.042 * oMidFade + oC4 * 0.038 * oDetailFade;
-        vec3 oWorldNormal = normalize( vec3( -oSlopeX, 1.0, -oSlopeZ ) );
+    // Grazing sky & horizon reflection
+    const skyRefl = mix(uniforms.uSheen, uniforms.uHorizonColor, om2);
+    const reflEnergy = skyRefl.mul(
+      clamp(fresnel.mul(uniforms.uFresnelStrength).mul(0.72), float(0.0), float(0.78))
+        .mul(float(1.0).sub(foam.mul(0.45)))
+    );
 
-        float oWaveH = 0.5 + 0.5 * ( oW1 * 0.42 + oW2 * 0.30 + oW3 * 0.20 * oMidFade + oW4 * 0.08 * oDetailFade );
-        float oCrest = smoothstep( 0.72, 0.97, oWaveH ) * ( 0.45 + 0.55 * oMidFade );
-        float oFoamBreakup = smoothstep( 0.25, 0.85, 0.5 + 0.5 * sin( owPos.x * 0.24 - owPos.y * 0.19 + oW3 * 2.2 ) );
-        float oFoam = oCrest * ( 0.35 + 0.65 * oFoamBreakup );
+    // Subtle sunlit subsurface scattering through thin wave crests
+    const sunDir = normalize(uniforms.uSunDir);
+    const sunAbove = smoothstep(-0.02, 0.08, sunDir.y);
+    const backlit = pow(clamp(dot(viewDirW, sunDir.negate()), float(0.0), float(1.0)), float(3.0));
+    const sss = uBaseColor.rgb
+      .add(vec3(0.04, 0.14, 0.15))
+      .mul(backlit)
+      .mul(smoothstep(0.48, 0.92, waveH))
+      .mul(sunAbove)
+      .mul(0.24);
 
-        diffuseColor.rgb = mix(
-          diffuseColor.rgb * 0.92,
-          diffuseColor.rgb * 1.24 + uOceanSheen * 0.09,
-          smoothstep( 0.35, 0.82, oWaveH )
-        );
-        diffuseColor.rgb = mix(
-          diffuseColor.rgb,
-          mix( uOceanSheen, vec3( 0.92, 0.96, 1.0 ), 0.55 ),
-          oFoam * 0.26
-        );
+    // Dual-lobe GGX tight wave glitter + broad solar reflection ribbon
+    const halfVec = normalize(sunDir.add(viewDirW));
+    const ndoth = max(dot(worldNormal, halfVec), float(0.0));
+    const ndotl = max(dot(worldNormal, sunDir), float(0.0));
 
-        vec3 oViewSlope = mat3( viewMatrix ) * vec3( -oSlopeX * 0.45, 0.0, -oSlopeZ * 0.45 );
-        normal = normalize( normal + oViewSlope );
-        `
-      )
-      .replace(
-        '#include <opaque_fragment>',
-        /* glsl */ `
-        float oNdotV = clamp( dot( oWorldNormal, oViewDirW ), 0.0, 1.0 );
-        float oOm = 1.0 - oNdotV;
-        float oOm2 = oOm * oOm;
-        float oFresnel = 0.02 + 0.98 * ( oOm2 * oOm2 * oOm );
-        vec3 oSkyRefl = mix( uOceanSheen, uOceanHorizonColor, oOm2 );
-        outgoingLight = mix( outgoingLight, oSkyRefl, clamp( oFresnel * uOceanFresnelStrength, 0.0, 0.88 ) );
+    const aTight = float(0.042);
+    const a2Tight = aTight.mul(aTight);
+    const dTight = ndoth.mul(ndoth).mul(a2Tight.sub(1.0)).add(1.0);
+    const ggxTight = a2Tight.div(max(dTight.mul(dTight).mul(3.14159), float(0.0004)));
 
-        vec3 oSunDir = normalize( uOceanSunDir );
-        float oSunAbove = smoothstep( -0.02, 0.08, oSunDir.y );
-        if ( uOceanSunSpecStrength > 0.001 && oSunAbove > 0.001 ) {
-          vec3 oHalf = normalize( oSunDir + oViewDirW );
-          float oNdotH = max( dot( oWorldNormal, oHalf ), 0.0 );
-          float oNdotL = max( dot( oWorldNormal, oSunDir ), 0.0 );
-          float oATight = 0.045;
-          float oA2Tight = oATight * oATight;
-          float oDTight = oNdotH * oNdotH * ( oA2Tight - 1.0 ) + 1.0;
-          float oGgxTight = oA2Tight / max( 3.14159 * oDTight * oDTight, 0.0004 );
-          float oBroadGlint = pow( max( oNdotH, 0.0001 ), 36.0 ) * 0.42;
-          float oSparkleMask = 0.72 + 0.55 * smoothstep( 0.2, 0.95, oW4 * oW3 + 0.5 );
-          float oSpecEnergy = ( min( oGgxTight * 0.032, 3.2 ) * oSparkleMask + oBroadGlint )
-            * ( 0.25 + 0.75 * oFresnel )
-            * ( 0.35 + 0.65 * oNdotL );
-          float oDistSpecFade = 1.0 - smoothstep( 1600.0, 4200.0, oCamDist ) * 0.55;
-          outgoingLight += uOceanSunColor * oSpecEnergy * uOceanSunSpecStrength * oSunAbove * oDistSpecFade;
-        }
-        #include <opaque_fragment>
-        `
-      );
+    const broadGlint = pow(max(ndoth, float(0.0001)), float(34.0)).mul(0.42);
+    const sparkleMask = float(0.72).add(smoothstep(0.2, 0.95, w4.mul(w3).add(0.5)).mul(0.55));
+    const specEnergy = min(ggxTight.mul(0.03), float(2.8))
+      .mul(sparkleMask)
+      .add(broadGlint)
+      .mul(float(0.25).add(fresnel.mul(0.75)))
+      .mul(float(0.35).add(ndotl.mul(0.65)));
+    const distSpecFade = float(1.0).sub(smoothstep(1600.0, 4200.0, camDist).mul(0.52));
+
+    const sunGlitter = uniforms.uSunColor.mul(
+      specEnergy.mul(uniforms.uSunSpecStrength).mul(sunAbove).mul(distSpecFade)
+    );
+
+    return reflEnergy.add(sss).add(sunGlitter);
+  })();
+
+  return {
+    material,
+    uniforms,
+    setBaseColor: (colorHex: THREE.ColorRepresentation) => {
+      uBaseColor.value.set(colorHex);
+      material.color.set(colorHex);
+    },
+    update: (next: OceanMaterialOptions) => {
+      updateOceanUniformSet(uniforms, next);
+    },
   };
-  material.needsUpdate = true;
-
-  const update = (next: OceanMaterialOptions) => {
-    if (next.sunDir !== undefined) {
-      const v = isUniformRef<THREE.Vector3>(next.sunDir) ? next.sunDir.value : next.sunDir;
-      uniforms.uOceanSunDir.value.copy(v).normalize();
-    }
-    if (next.sheenColor !== undefined) {
-      const c = isUniformRef<THREE.Color>(next.sheenColor) ? next.sheenColor.value : next.sheenColor;
-      uniforms.uOceanSheen.value.set(c);
-    }
-    if (next.sunColor !== undefined) {
-      const c = isUniformRef<THREE.Color>(next.sunColor) ? next.sunColor.value : next.sunColor;
-      uniforms.uOceanSunColor.value.set(c);
-    }
-    if (next.sunSpecStrength !== undefined) {
-      uniforms.uOceanSunSpecStrength.value = isUniformRef<number>(next.sunSpecStrength)
-        ? next.sunSpecStrength.value
-        : next.sunSpecStrength;
-    }
-    if (next.horizonColor !== undefined) {
-      const c = isUniformRef<THREE.Color>(next.horizonColor) ? next.horizonColor.value : next.horizonColor;
-      uniforms.uOceanHorizonColor.value.set(c);
-    }
-    if (next.fresnelStrength !== undefined) {
-      uniforms.uOceanFresnelStrength.value = isUniformRef<number>(next.fresnelStrength)
-        ? next.fresnelStrength.value
-        : next.fresnelStrength;
-    }
-  };
-
-  return { uniforms, update };
 }

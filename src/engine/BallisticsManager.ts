@@ -1,4 +1,15 @@
 import * as THREE from 'three';
+import { SpriteNodeMaterial, type Node } from 'three/webgpu';
+import {
+  Fn,
+  color,
+  dot as tslDot,
+  float,
+  instancedBufferAttribute,
+  smoothstep,
+  uv,
+  vec2,
+} from 'three/tsl';
 import type { PhysicsWorld } from './PhysicsWorld';
 import type { KamikazeManager, BombImpactResult } from './KamikazeManager';
 import type { AircraftId, MissileLockState, WeaponSlotState, WeaponType } from './types';
@@ -205,28 +216,6 @@ const FLARE_SPARK_COUNT = 280;
 const FLARE_BURST_SIZE = 5;
 const FLARE_BURST_INTERVAL_SEC = 0.085;
 const FLARE_SALVO_COOLDOWN_SEC = 0.65;
-const FLARE_PARTICLE_VERT = /* glsl */ `
-  attribute float aSize;
-  attribute float aAlpha;
-  varying float vAlpha;
-  void main() {
-    vAlpha = aAlpha;
-    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-    gl_PointSize = clamp(aSize * (280.0 / max(2.0, -mvPos.z)), 1.0, 84.0);
-    gl_Position = projectionMatrix * mvPos;
-  }
-`;
-const FLARE_PARTICLE_FRAG = /* glsl */ `
-  uniform vec3 uColor;
-  varying float vAlpha;
-  void main() {
-    vec2 c = gl_PointCoord - vec2(0.5);
-    float d = dot(c, c);
-    if (d > 0.25 || vAlpha <= 0.005) discard;
-    float soft = 1.0 - smoothstep(0.02, 0.25, d);
-    gl_FragColor = vec4(uColor, soft * vAlpha);
-  }
-`;
 
 function segmentToSphereSq(
   ax: number,
@@ -337,8 +326,11 @@ export class BallisticsManager {
   private smokeSize = new Float32Array(FLARE_SMOKE_COUNT);
   private smokeAlpha = new Float32Array(FLARE_SMOKE_COUNT);
   private smokeCursor = 0;
-  private smokePoints: THREE.Points;
-  private smokeMat: THREE.ShaderMaterial;
+  private smokePosAttr: THREE.InstancedBufferAttribute;
+  private smokeSizeAttr: THREE.InstancedBufferAttribute;
+  private smokeAlphaAttr: THREE.InstancedBufferAttribute;
+  private smokePoints: THREE.Sprite;
+  private smokeMat: SpriteNodeMaterial;
 
   private sparkPos = new Float32Array(FLARE_SPARK_COUNT * 3);
   private sparkVel = new Float32Array(FLARE_SPARK_COUNT * 3);
@@ -347,8 +339,11 @@ export class BallisticsManager {
   private sparkSize = new Float32Array(FLARE_SPARK_COUNT);
   private sparkAlpha = new Float32Array(FLARE_SPARK_COUNT);
   private sparkCursor = 0;
-  private sparkPoints: THREE.Points;
-  private sparkMat: THREE.ShaderMaterial;
+  private sparkPosAttr: THREE.InstancedBufferAttribute;
+  private sparkSizeAttr: THREE.InstancedBufferAttribute;
+  private sparkAlphaAttr: THREE.InstancedBufferAttribute;
+  private sparkPoints: THREE.Sprite;
+  private sparkMat: SpriteNodeMaterial;
 
   // Shared geometries & materials
   private bombBodyGeo = new THREE.CylinderGeometry(0.18, 0.22, 1.8, 10);
@@ -481,37 +476,50 @@ export class BallisticsManager {
       });
     }
 
-    // 1-draw-call flare smoke trail ring buffer (true alpha fade)
-    const smokeGeo = new THREE.BufferGeometry();
-    smokeGeo.setAttribute('position', new THREE.BufferAttribute(this.smokePos, 3));
-    smokeGeo.setAttribute('aSize', new THREE.BufferAttribute(this.smokeSize, 1));
-    smokeGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.smokeAlpha, 1));
-    this.smokeMat = new THREE.ShaderMaterial({
-      uniforms: { uColor: { value: new THREE.Color(0xe4e4e7) } },
-      vertexShader: FLARE_PARTICLE_VERT,
-      fragmentShader: FLARE_PARTICLE_FRAG,
+    const radialParticleAlpha = Fn(([alphaIn]: [Node<'float'>]) => {
+      const c = uv().sub(vec2(0.5, 0.5));
+      const d = tslDot(c, c);
+      const soft = float(1.0).sub(smoothstep(0.02, 0.25, d));
+      return soft.mul(alphaIn);
+    });
+
+    // 1-draw-call flare smoke trail ring buffer (pure TSL instanced sprites for WebGPU + WebGL 2)
+    this.smokePosAttr = new THREE.InstancedBufferAttribute(this.smokePos, 3);
+    this.smokeSizeAttr = new THREE.InstancedBufferAttribute(this.smokeSize, 1);
+    this.smokeAlphaAttr = new THREE.InstancedBufferAttribute(this.smokeAlpha, 1);
+    this.smokeMat = new SpriteNodeMaterial({
       transparent: true,
       depthWrite: false,
       blending: THREE.NormalBlending,
     });
-    this.smokePoints = new THREE.Points(smokeGeo, this.smokeMat);
+    this.smokeMat.positionNode = instancedBufferAttribute(this.smokePosAttr, 'vec3');
+    this.smokeMat.scaleNode = (instancedBufferAttribute(this.smokeSizeAttr, 'float') as Node<'float'>).mul(0.85);
+    this.smokeMat.colorNode = color(0xe4e4e7);
+    this.smokeMat.opacityNode = radialParticleAlpha(
+      instancedBufferAttribute(this.smokeAlphaAttr, 'float') as Node<'float'>
+    );
+    this.smokePoints = new THREE.Sprite(this.smokeMat);
+    this.smokePoints.count = FLARE_SMOKE_COUNT;
     this.smokePoints.frustumCulled = false;
     this.root.add(this.smokePoints);
 
-    // 1-draw-call flare magnesium sparks ring buffer (additive glitter)
-    const sparkGeo = new THREE.BufferGeometry();
-    sparkGeo.setAttribute('position', new THREE.BufferAttribute(this.sparkPos, 3));
-    sparkGeo.setAttribute('aSize', new THREE.BufferAttribute(this.sparkSize, 1));
-    sparkGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.sparkAlpha, 1));
-    this.sparkMat = new THREE.ShaderMaterial({
-      uniforms: { uColor: { value: new THREE.Color(0xffcf70) } },
-      vertexShader: FLARE_PARTICLE_VERT,
-      fragmentShader: FLARE_PARTICLE_FRAG,
+    // 1-draw-call flare magnesium sparks ring buffer (pure TSL instanced sprites, additive glitter)
+    this.sparkPosAttr = new THREE.InstancedBufferAttribute(this.sparkPos, 3);
+    this.sparkSizeAttr = new THREE.InstancedBufferAttribute(this.sparkSize, 1);
+    this.sparkAlphaAttr = new THREE.InstancedBufferAttribute(this.sparkAlpha, 1);
+    this.sparkMat = new SpriteNodeMaterial({
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this.sparkPoints = new THREE.Points(sparkGeo, this.sparkMat);
+    this.sparkMat.positionNode = instancedBufferAttribute(this.sparkPosAttr, 'vec3');
+    this.sparkMat.scaleNode = (instancedBufferAttribute(this.sparkSizeAttr, 'float') as Node<'float'>).mul(0.65);
+    this.sparkMat.colorNode = color(0xffcf70);
+    this.sparkMat.opacityNode = radialParticleAlpha(
+      instancedBufferAttribute(this.sparkAlphaAttr, 'float') as Node<'float'>
+    );
+    this.sparkPoints = new THREE.Sprite(this.sparkMat);
+    this.sparkPoints.count = FLARE_SPARK_COUNT;
     this.sparkPoints.frustumCulled = false;
     this.root.add(this.sparkPoints);
   }
@@ -1356,9 +1364,9 @@ export class BallisticsManager {
       smokeDirty = true;
     }
     if (smokeDirty) {
-      (this.smokePoints.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-      (this.smokePoints.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
-      (this.smokePoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+      this.smokePosAttr.needsUpdate = true;
+      this.smokeSizeAttr.needsUpdate = true;
+      this.smokeAlphaAttr.needsUpdate = true;
     }
 
     // Update spark ring buffer
@@ -1384,9 +1392,9 @@ export class BallisticsManager {
       sparkDirty = true;
     }
     if (sparkDirty) {
-      (this.sparkPoints.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-      (this.sparkPoints.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
-      (this.sparkPoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+      this.sparkPosAttr.needsUpdate = true;
+      this.sparkSizeAttr.needsUpdate = true;
+      this.sparkAlphaAttr.needsUpdate = true;
     }
   }
 
@@ -1970,8 +1978,8 @@ export class BallisticsManager {
     this.smokeAlpha.fill(0);
     this.sparkMaxAge.fill(0);
     this.sparkAlpha.fill(0);
-    (this.smokePoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
-    (this.sparkPoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    this.smokeAlphaAttr.needsUpdate = true;
+    this.sparkAlphaAttr.needsUpdate = true;
     this.flareBurstRemaining = 0;
     this.flareBurstTimer = 0;
     this.flareSalvoCooldown = 0;
@@ -2000,9 +2008,7 @@ export class BallisticsManager {
     this.flarePool = [];
     this.flareCoreGeo.dispose();
     this.flareHaloGeo.dispose();
-    this.smokePoints.geometry.dispose();
     this.smokeMat.dispose();
-    this.sparkPoints.geometry.dispose();
     this.sparkMat.dispose();
     this.muzzleFlashCoreGeo.dispose();
     this.muzzleFlashConeGeo.dispose();

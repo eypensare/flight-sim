@@ -155,6 +155,7 @@ export type LightingPreset = 'daylight' | 'sunset' | 'overcast' | 'night';
 export type CameraMode = 'fpv' | 'gopro' | 'chase' | 'los' | 'gimbal';
 export type CustomDroneYawDeg = 0 | 90 | 180 | 270;
 export type GraphicsQuality = 'performance' | 'high';
+export type RendererBackendKind = 'webgpu' | 'webgl2';
 export type GamePhase = 'menu' | 'playing' | 'paused' | 'crashed' | 'target_destroyed';
 export type PresetMapId =
   | 'map1'
@@ -332,6 +333,8 @@ export interface GameSettings {
   quality: GraphicsQuality;
   shadowsEnabled: boolean;
   bloomEnabled: boolean;
+  aoEnabled: boolean;
+  motionBlurEnabled: boolean;
   fogDensity: number;
   drawDistance: number;
   fov: number;
@@ -359,6 +362,8 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   quality: 'performance',
   shadowsEnabled: true,
   bloomEnabled: false,
+  aoEnabled: true,
+  motionBlurEnabled: true,
   fogDensity: 0.52,
   drawDistance: 650,
   fov: 120,
@@ -516,6 +521,7 @@ export interface TelemetryData {
   hudHidden?: boolean;
   maxGForce?: number;
   combatFeedback?: CombatFeedbackState;
+  rendererBackend?: RendererBackendKind;
 }
 
 export interface CityColliderBox {
@@ -570,5 +576,6 @@ export interface FpvEngineCallbacks {
   onPhaseChange: (phase: GamePhase) => void;
   onMapLoadingChange?: (loading: boolean, statusText?: string) => void;
   onSettingsChange?: (patch: Partial<GameSettings>) => void;
+  onBackendReady?: (backend: RendererBackendKind) => void;
   onRestart?: () => void;
 }
