@@ -346,6 +346,7 @@ export class BallisticsManager {
   private sparkMat: SpriteNodeMaterial;
 
   // Shared geometries & materials
+  private prewarmGroup: THREE.Group;
   private bombBodyGeo = new THREE.CylinderGeometry(0.18, 0.22, 1.8, 10);
   private jdamBodyGeo = new THREE.CylinderGeometry(0.26, 0.32, 2.5, 12);
   private missileBodyGeo = new THREE.CylinderGeometry(0.12, 0.14, 2.0, 10);
@@ -522,6 +523,65 @@ export class BallisticsManager {
     this.sparkPoints.count = FLARE_SPARK_COUNT;
     this.sparkPoints.frustumCulled = false;
     this.root.add(this.sparkPoints);
+
+    // Hidden prototype meshes for every lazily-spawned projectile material/geometry so
+    // compileAsync & MRT pipeline prewarm compile ALL first-shot shaders during loading screen.
+    this.prewarmGroup = new THREE.Group();
+    this.prewarmGroup.name = 'ballistics_prewarm_prototypes';
+    this.prewarmGroup.visible = false;
+    this.prewarmGroup.scale.setScalar(0.0001);
+    const addProto = (geo: THREE.BufferGeometry, mat: THREE.Material) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.frustumCulled = false;
+      this.prewarmGroup.add(m);
+    };
+    addProto(this.tracerGeo, this.tracer20Mat);
+    addProto(this.tracerGeo, this.tracer30Mat);
+    addProto(this.bombBodyGeo, this.bombMat);
+    addProto(this.jdamBodyGeo, this.jdamMat);
+    addProto(this.missileBodyGeo, this.missileMat);
+    addProto(this.flameGeo, this.flameMat);
+    this.root.add(this.prewarmGroup);
+  }
+
+  /**
+   * Temporarily sets visible=true and frustumCulled=false on all hidden weapon/VFX meshes
+   * so WebGPU/WebGL2 compileAsync + RenderPipeline compile their shaders before flight starts.
+   */
+  public prepareShaderPrewarm(): () => void {
+    const saved: Array<{ obj: THREE.Object3D; visible: boolean; frustumCulled: boolean }> = [];
+    const seen = new Set<THREE.Object3D>();
+    const reveal = (root: THREE.Object3D | undefined) => {
+      if (!root) return;
+      root.traverse((obj) => {
+        if (seen.has(obj)) return;
+        seen.add(obj);
+        saved.push({ obj, visible: obj.visible, frustumCulled: obj.frustumCulled });
+        obj.visible = true;
+        obj.frustumCulled = false;
+      });
+    };
+
+    reveal(this.prewarmGroup);
+    reveal(this.leftMuzzleFlash);
+    reveal(this.rightMuzzleFlash);
+    reveal(this.ccipGroup);
+    reveal(this.laserDot);
+    reveal(this.smokePoints);
+    reveal(this.sparkPoints);
+    for (const flare of this.flarePool) {
+      reveal(flare.group);
+    }
+
+    let restored = false;
+    return () => {
+      if (restored) return;
+      restored = true;
+      for (const entry of saved) {
+        entry.obj.visible = entry.visible;
+        entry.obj.frustumCulled = entry.frustumCulled;
+      }
+    };
   }
 
   private createMuzzleFlashGroup(): THREE.Group {
@@ -2035,6 +2095,7 @@ export class BallisticsManager {
     });
     (this.laserDot.material as THREE.Material).dispose();
     this.laserDot.geometry.dispose();
+    this.root.remove(this.prewarmGroup);
     this.scene.remove(this.root);
     // keep unused tmpUp lint clean
     void this.tmpUp;

@@ -1967,17 +1967,19 @@ export class AudioEngine {
 
       try {
         const now = ctx.currentTime;
+        // Use -80 dB (0.0001) instead of 0 so browsers do NOT bypass HRTF/Convolver/filter DSP graphs
         const silentGain = ctx.createGain();
-        silentGain.gain.setValueAtTime(0, now);
+        silentGain.gain.setValueAtTime(0.0001, now);
         silentGain.connect(outNode);
         tempNodes.push(silentGain);
 
+        const burstSec = 0.035;
         const primeBuffer = (buf: AudioBuffer | null | undefined) => {
           if (!buf) return;
           const src = ctx.createBufferSource();
           src.buffer = buf;
           src.connect(silentGain);
-          src.start(now, 0, Math.min(0.015, buf.duration));
+          src.start(now, 0, Math.min(burstSec, buf.duration));
           tempNodes.push(src);
           tempSources.push(src);
         };
@@ -1992,9 +1994,9 @@ export class AudioEngine {
           this.weaponBuffers.get('gun_20mm') ??
           this.noiseBuffer ??
           (() => {
-            const len = Math.max(1, Math.ceil(ctx.sampleRate * 0.015));
+            const len = Math.max(1, Math.ceil(ctx.sampleRate * burstSec));
             const micro = ctx.createBuffer(1, len, ctx.sampleRate);
-            micro.getChannelData(0)[0] = 1e-5;
+            micro.getChannelData(0)[0] = 1e-4;
             return micro;
           })();
 
@@ -2021,47 +2023,52 @@ export class AudioEngine {
         }
         tempNodes.push(panner);
 
-        const tempConvolver = ctx.createConvolver();
-        if (this.valleyIrBuffer) {
-          tempConvolver.buffer = this.valleyIrBuffer;
-        } else {
-          const tinyIr = ctx.createBuffer(
-            2,
-            Math.max(2, Math.floor(ctx.sampleRate * 0.005)),
-            ctx.sampleRate
-          );
-          tinyIr.getChannelData(0)[0] = 1e-4;
-          tinyIr.getChannelData(1)[0] = 1e-4;
-          tempConvolver.buffer = tinyIr;
-        }
-        tempNodes.push(tempConvolver);
-
         spatialSrc.connect(airFilter);
         airFilter.connect(panner);
-        panner.connect(tempConvolver);
-        tempConvolver.connect(silentGain);
 
         if (this.reverbConvolver?.buffer) {
-          const zeroRevSend = ctx.createGain();
-          zeroRevSend.gain.setValueAtTime(0, now);
-          tempNodes.push(zeroRevSend);
-          panner.connect(zeroRevSend);
-          zeroRevSend.connect(this.reverbConvolver);
+          // Route directly through the REAL shared ConvolverNode at -80 dB so its FFT partitions initialize
+          panner.connect(silentGain);
+          const revSend = ctx.createGain();
+          revSend.gain.setValueAtTime(0.0001, now);
+          tempNodes.push(revSend);
+          panner.connect(revSend);
+          revSend.connect(this.reverbConvolver);
+        } else {
+          const tempConvolver = ctx.createConvolver();
+          if (this.valleyIrBuffer) {
+            tempConvolver.buffer = ensureBufferSampleRate(this.valleyIrBuffer, ctx);
+          } else {
+            const tinyIr = ctx.createBuffer(
+              2,
+              Math.max(2, Math.floor(ctx.sampleRate * 0.005)),
+              ctx.sampleRate
+            );
+            tinyIr.getChannelData(0)[0] = 1e-4;
+            tinyIr.getChannelData(1)[0] = 1e-4;
+            tempConvolver.buffer = tinyIr;
+          }
+          tempNodes.push(tempConvolver);
+          panner.connect(tempConvolver);
+          tempConvolver.connect(silentGain);
         }
 
-        spatialSrc.start(now, 0, Math.min(0.015, spatialBuf.duration));
-        this.spatialWarmedUp = true;
-        if (this.prebakeReady && this.weaponBuffers.size >= WEAPON_SOUND_ORDER.length) {
-          this.warmedContext = ctx;
-        }
+        spatialSrc.start(now, 0, Math.min(burstSec, spatialBuf.duration));
 
         await new Promise<void>((resolve) => {
           if (typeof window !== 'undefined') {
-            window.setTimeout(resolve, 42);
+            window.setTimeout(resolve, 60);
           } else {
-            setTimeout(resolve, 42);
+            setTimeout(resolve, 60);
           }
         });
+
+        const hasFullWeaponCache =
+          this.prebakeReady && this.weaponBuffers.size >= WEAPON_SOUND_ORDER.length;
+        if (ctx.state === 'running' && hasFullWeaponCache && Boolean(this.reverbConvolver?.buffer)) {
+          this.spatialWarmedUp = true;
+          this.warmedContext = ctx;
+        }
       } catch {
         // Never block gameplay if HRTF/Convolver warm-up fails on restricted hardware
       } finally {
@@ -2271,7 +2278,8 @@ export class AudioEngine {
     // Shared outdoor valley/canyon ConvolverNode reverb bus
     const reverbConvolver = ctx.createConvolver();
     if (this.valleyIrBuffer) {
-      reverbConvolver.buffer = ensureBufferSampleRate(this.valleyIrBuffer, ctx);
+      this.valleyIrBuffer = ensureBufferSampleRate(this.valleyIrBuffer, ctx);
+      reverbConvolver.buffer = this.valleyIrBuffer;
     }
     const reverbReturnGain = ctx.createGain();
     reverbReturnGain.gain.value = 0.85;

@@ -31,8 +31,10 @@ import {
   createGlbAssetPool,
   createInstancedMeshesFromGlb,
   placeHeroGlb,
+  sampleFootprintElevation,
 } from './MapAssetHelper';
 import {
+  createIndustrialMetalMaterial,
   createMultiScaleGroundMaterial,
   createNightEmissiveInstancedMaterial,
   createNightLightPoolMaterial,
@@ -401,15 +403,89 @@ export async function buildNavalPortMap(
     tracker.boxColliders.push({ x, y, z, hx: sx * 0.5, hy: sy * 0.5, hz: sz * 0.5 });
   };
 
-  // Load all 6 Naval Draco GLB assets in parallel
-  const [craneGlb, warshipGlb, fuelSiloGlb, warehouseGlb, lighthouseGlb, containerGlb] = await Promise.all([
-    glbPool.load(`${BASE_URL}models/naval/port_crane.glb`),
-    glbPool.load(`${BASE_URL}models/naval/warship.glb`),
-    glbPool.load(`${BASE_URL}models/naval/fuel_silo.glb`),
-    glbPool.load(`${BASE_URL}models/naval/warehouse_port.glb`),
-    glbPool.load(`${BASE_URL}models/naval/lighthouse.glb`),
-    glbPool.load(`${BASE_URL}models/naval/shipping_containers.glb`),
+  interface GlbBounds {
+    min: THREE.Vector3;
+    max: THREE.Vector3;
+    size: THREE.Vector3;
+    center: THREE.Vector3;
+  }
+
+  const measureGlbBounds = (root: THREE.Group): GlbBounds => {
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    return { min: box.min.clone(), max: box.max.clone(), size, center };
+  };
+
+  const addRotatedGlbCollider = (
+    x: number,
+    y: number,
+    z: number,
+    rotY: number,
+    bounds: GlbBounds,
+    scale = 1.0,
+    heightClampMax?: number
+  ) => {
+    const c = Math.abs(Math.cos(rotY));
+    const s = Math.abs(Math.sin(rotY));
+    const wx = bounds.size.x * scale;
+    const wz = bounds.size.z * scale;
+    const sx = wx * c + wz * s;
+    const sz = wx * s + wz * c;
+    const minY = Math.max(0, bounds.min.y * scale);
+    const rawMaxY = bounds.max.y * scale;
+    const maxY = heightClampMax !== undefined ? Math.min(rawMaxY, heightClampMax) : rawMaxY;
+    const sy = Math.max(0.5, maxY - minY);
+    const cx = x + (bounds.center.x * Math.cos(rotY) + bounds.center.z * Math.sin(rotY)) * scale;
+    const cz = z + (-bounds.center.x * Math.sin(rotY) + bounds.center.z * Math.cos(rotY)) * scale;
+    addBoxCollider(cx, y + minY + sy * 0.5, cz, sx, sy, sz);
+  };
+
+  // Load all 6 Sketchfab hero GLBs + 5 Poly Pizza prop GLBs + lighthouse in parallel
+  const [
+    hangarGlb,
+    controlTowerGlb,
+    warshipGlb,
+    craneGlb,
+    fuelDepotGlb,
+    radarGlb,
+    warehouseGlb,
+    lighthouseGlb,
+    containerGlb,
+    barrierGlb,
+    truckGlb,
+    lightPoleGlb,
+    rockClusterGlb,
+  ] = await Promise.all([
+    glbPool.load(`${BASE_URL}models/env/aircraft_hangar.glb`, true),
+    glbPool.load(`${BASE_URL}models/env/control_tower.glb`, true),
+    glbPool.load(`${BASE_URL}models/env/warship_frigate.glb`, false),
+    glbPool.load(`${BASE_URL}models/env/port_crane.glb`, true),
+    glbPool.load(`${BASE_URL}models/env/fuel_depot.glb`, true),
+    glbPool.load(`${BASE_URL}models/env/radar_station.glb`, true),
+    glbPool.load(`${BASE_URL}models/naval/warehouse_port.glb`, true),
+    glbPool.load(`${BASE_URL}models/naval/lighthouse.glb`, true),
+    glbPool.load(`${BASE_URL}models/env/props/shipping_container.glb`, true),
+    glbPool.load(`${BASE_URL}models/env/props/concrete_barrier.glb`, true),
+    glbPool.load(`${BASE_URL}models/env/props/military_truck.glb`, true),
+    glbPool.load(`${BASE_URL}models/env/props/light_pole.glb`, true),
+    glbPool.load(`${BASE_URL}models/env/props/rock_cluster.glb`, true),
   ]);
+
+  const hangarBounds = hangarGlb ? measureGlbBounds(hangarGlb) : null;
+  const controlTowerBounds = controlTowerGlb ? measureGlbBounds(controlTowerGlb) : null;
+  const warshipBounds = warshipGlb ? measureGlbBounds(warshipGlb) : null;
+  const craneBounds = craneGlb ? measureGlbBounds(craneGlb) : null;
+  const fuelDepotBounds = fuelDepotGlb ? measureGlbBounds(fuelDepotGlb) : null;
+  const radarBounds = radarGlb ? measureGlbBounds(radarGlb) : null;
+  const warehouseBounds = warehouseGlb ? measureGlbBounds(warehouseGlb) : null;
+  const containerBounds = containerGlb ? measureGlbBounds(containerGlb) : null;
+  const barrierBounds = barrierGlb ? measureGlbBounds(barrierGlb) : null;
+  const truckBounds = truckGlb ? measureGlbBounds(truckGlb) : null;
+  const lightPoleBounds = lightPoleGlb ? measureGlbBounds(lightPoleGlb) : null;
 
   // =========================================================================
   // 1. SEA SURFACE (4500m × 4500m) + 16KM INFINITE OCEAN SKIRT (PURE TSL)
@@ -451,23 +527,35 @@ export async function buildNavalPortMap(
   // Full 4500m × 4500m sea floor slab collider (extends beyond PhysicsWorld's ±1600m default slab)
   addBoxCollider(0, -0.6, 0, MAP_SIZE, 1.2, MAP_SIZE);
 
-  // Shared materials (dual-scale TSL concrete, alpine rock & triplanar corrugated container)
+  // Shared pure-TSL PBR materials (Poly Haven 2K concrete, 2K asphalt, 1K industrial metal, alpine rock)
   const unitBoxGeo = tracker.trackGeo(new THREE.BoxGeometry(1, 1, 1));
   const dockMat = tracker.trackMat(
     createMultiScaleGroundMaterial({
       archetype: 'port_concrete',
       pbrSet: 'concrete',
-      pbrTileSizeM: 14,
-      baseColor: 0x8b9096,
+      pbrTileSizeM: 12,
+      baseColor: 0x9aa0a6,
       roughness: 0.84,
-      metalness: 0.06,
+      metalness: 0.05,
     })
   );
   const seawallMat = tracker.trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x4b4e52, roughness: 0.92, metalness: 0.05 })
+    createIndustrialMetalMaterial({
+      baseColor: 0x7b8085,
+      tileSizeM: 5.5,
+      roughness: 0.78,
+      metalness: 0.38,
+      normalScale: 1.05,
+    })
   );
   const darkSteelMat = tracker.trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x3a434e, roughness: 0.52, metalness: 0.62 })
+    createIndustrialMetalMaterial({
+      baseColor: 0x5c6670,
+      tileSizeM: 3.8,
+      roughness: 0.56,
+      metalness: 0.68,
+      normalScale: 1.15,
+    })
   );
   const darkGlassMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({ color: 0x162230, roughness: 0.2, metalness: 0.76 })
@@ -509,6 +597,29 @@ export async function buildNavalPortMap(
     tracker.root.add(slab);
     addBoxCollider(cx, PIER_Y - h * 0.5, cz, w, h, d);
 
+    // Steel quay bulkhead skirt along pier water-facing edges (Poly Haven industrial_metal PBR)
+    const skirtH = PIER_Y + 1.0;
+    const skirtThick = 0.45;
+    const eastWall = new THREE.Mesh(
+      tracker.trackGeo(new THREE.BoxGeometry(skirtThick, skirtH, d)),
+      seawallMat
+    );
+    eastWall.position.set(x1 + skirtThick * 0.45, PIER_Y - skirtH * 0.5, cz);
+    eastWall.receiveShadow = true;
+    const northWall = new THREE.Mesh(
+      tracker.trackGeo(new THREE.BoxGeometry(w, skirtH, skirtThick)),
+      seawallMat
+    );
+    northWall.position.set(cx, PIER_Y - skirtH * 0.5, z0 - skirtThick * 0.45);
+    northWall.receiveShadow = true;
+    const southWall = new THREE.Mesh(
+      tracker.trackGeo(new THREE.BoxGeometry(w, skirtH, skirtThick)),
+      seawallMat
+    );
+    southWall.position.set(cx, PIER_Y - skirtH * 0.5, z1 + skirtThick * 0.45);
+    southWall.receiveShadow = true;
+    tracker.root.add(eastWall, northWall, southWall);
+
     // Subtle yellow safety curb edge stripe on seawall tops
     const curbMatColor = new THREE.Color(0xd9a938);
     markingItems.push({ x: x1 - 0.6, y: PIER_Y + 0.05, z: cz, sx: 1.0, sy: 0.06, sz: d, color: curbMatColor });
@@ -535,9 +646,9 @@ export async function buildNavalPortMap(
         pbrSet: 'asphalt',
         map: runwayTex,
         preserveMapUv: true,
-        pbrTileSizeM: 12,
-        roughness: 0.82,
-        metalness: 0.08,
+        pbrTileSizeM: 22,
+        roughness: 0.84,
+        metalness: 0.06,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
@@ -593,48 +704,117 @@ export async function buildNavalPortMap(
     }
   }
 
-  // Sharp-Edged Port Control Tower (x = -468, z = 45) with HDR glowing night windows
+  // Airbase Hangars (4x Sketchfab military arch hangars east of runway, facing west)
+  const hangarZs = [-340, -210, -80, 175];
+  for (const hz of hangarZs) {
+    const hx = -468;
+    const hRot = Math.PI / 2;
+    if (hangarGlb && hangarBounds) {
+      placeHeroGlb(
+        hangarGlb,
+        { x: hx, y: PIER_Y, z: hz },
+        hRot,
+        1.0,
+        tracker.root,
+        heroMeshes,
+        visual.shadowsEnabled,
+        true
+      );
+      addRotatedGlbCollider(hx, PIER_Y, hz, hRot, hangarBounds, 1.0);
+    } else {
+      const box = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(48, 14.5, 34)), seawallMat);
+      box.position.set(hx, PIER_Y + 7.25, hz);
+      tracker.root.add(box);
+      addBoxCollider(hx, PIER_Y + 7.25, hz, 48, 14.5, 34);
+    }
+    staticLightItems.push({ x: hx - 24.5, y: PIER_Y + 11.5, z: hz, sx: 0.6, sy: 0.8, sz: 5.5, color: sodiumLight });
+    lightPoolItems.push({ x: hx - 30, y: PIER_Y + 0.09, z: hz, sx: 22, sy: 1, sz: 22, color: sodiumPoolCol });
+  }
+
+  // Sketchfab Airbase Control Tower (x = -468, z = 45)
   const towerX = -468;
   const towerZ = 45;
-  const towerBase = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(12, 7, 12)), seawallMat);
-  towerBase.position.set(towerX, PIER_Y + 3.5, towerZ);
-  towerBase.receiveShadow = true;
-  const towerShaft = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(6.8, 18, 6.8)), seawallMat);
-  towerShaft.position.set(towerX, PIER_Y + 16, towerZ);
-  towerShaft.receiveShadow = true;
-  const towerCab = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(11.6, 4.2, 11.6)), darkGlassMat);
-  towerCab.position.set(towerX, PIER_Y + 27.1, towerZ);
-  const towerRoof = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(12.8, 1.2, 12.8)), darkSteelMat);
-  towerRoof.position.set(towerX, PIER_Y + 29.8, towerZ);
-  tracker.root.add(towerBase, towerShaft, towerCab, towerRoof);
-  heroMeshes.push(towerBase, towerShaft, towerCab, towerRoof);
-  addBoxCollider(towerX, PIER_Y + 3.5, towerZ, 12, 7, 12);
-  addBoxCollider(towerX, PIER_Y + 16, towerZ, 6.8, 18, 6.8);
-  addBoxCollider(towerX, PIER_Y + 27.6, towerZ, 12.8, 5.4, 12.8);
-  beaconPositions.push(new THREE.Vector3(towerX, PIER_Y + 31.2, towerZ));
-  staticLightItems.push(
-    { x: towerX, y: PIER_Y + 27.1, z: towerZ + 5.9, sx: 10.2, sy: 1.7, sz: 0.22, color: cyanWinLight },
-    { x: towerX, y: PIER_Y + 27.1, z: towerZ - 5.9, sx: 10.2, sy: 1.7, sz: 0.22, color: cyanWinLight },
-    { x: towerX + 5.9, y: PIER_Y + 27.1, z: towerZ, sx: 0.22, sy: 1.7, sz: 10.2, color: cyanWinLight },
-    { x: towerX - 5.9, y: PIER_Y + 27.1, z: towerZ, sx: 0.22, sy: 1.7, sz: 10.2, color: cyanWinLight },
-    { x: towerX, y: PIER_Y + 16, z: towerZ + 3.5, sx: 2.2, sy: 1.1, sz: 0.2, color: warmWorkLight },
-    { x: towerX, y: PIER_Y + 20, z: towerZ + 3.5, sx: 2.2, sy: 1.1, sz: 0.2, color: warmWorkLight }
-  );
+  if (controlTowerGlb && controlTowerBounds) {
+    placeHeroGlb(
+      controlTowerGlb,
+      { x: towerX, y: PIER_Y, z: towerZ },
+      0,
+      1.0,
+      tracker.root,
+      heroMeshes,
+      visual.shadowsEnabled,
+      true
+    );
+    addRotatedGlbCollider(towerX, PIER_Y, towerZ, 0, controlTowerBounds, 1.0);
+    const topY = PIER_Y + controlTowerBounds.max.y;
+    beaconPositions.push(new THREE.Vector3(towerX, topY + 0.6, towerZ));
+    staticLightItems.push(
+      { x: towerX, y: PIER_Y + controlTowerBounds.max.y * 0.78, z: towerZ + 3.6, sx: 6.4, sy: 1.4, sz: 0.25, color: cyanWinLight },
+      { x: towerX, y: PIER_Y + controlTowerBounds.max.y * 0.78, z: towerZ - 3.6, sx: 6.4, sy: 1.4, sz: 0.25, color: cyanWinLight },
+      { x: towerX + 3.6, y: PIER_Y + controlTowerBounds.max.y * 0.78, z: towerZ, sx: 0.25, sy: 1.4, sz: 6.4, color: cyanWinLight },
+      { x: towerX - 3.6, y: PIER_Y + controlTowerBounds.max.y * 0.78, z: towerZ, sx: 0.25, sy: 1.4, sz: 6.4, color: cyanWinLight }
+    );
+  } else {
+    const towerBase = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(12, 7, 12)), seawallMat);
+    towerBase.position.set(towerX, PIER_Y + 3.5, towerZ);
+    const towerShaft = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(6.8, 18, 6.8)), seawallMat);
+    towerShaft.position.set(towerX, PIER_Y + 16, towerZ);
+    const towerCab = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(11.6, 4.2, 11.6)), darkGlassMat);
+    towerCab.position.set(towerX, PIER_Y + 27.1, towerZ);
+    const towerRoof = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(12.8, 1.2, 12.8)), darkSteelMat);
+    towerRoof.position.set(towerX, PIER_Y + 29.8, towerZ);
+    tracker.root.add(towerBase, towerShaft, towerCab, towerRoof);
+    heroMeshes.push(towerBase, towerShaft, towerCab, towerRoof);
+    addBoxCollider(towerX, PIER_Y + 15.2, towerZ, 12.8, 30.4, 12.8);
+    beaconPositions.push(new THREE.Vector3(towerX, PIER_Y + 31.2, towerZ));
+  }
 
-  // Pier sodium floodlight poles & ground additive light pools (zero PointLight cost!)
-  const addFloodlightPole = (px: number, pz: number, poolSize = 20) => {
-    lightPoleItems.push({ x: px, y: PIER_Y + 7.0, z: pz, sx: 0.55, sy: 14.0, sz: 0.55 });
-    staticLightItems.push({ x: px, y: PIER_Y + 14.25, z: pz, sx: 2.4, sy: 0.55, sz: 1.2, color: sodiumLight });
+  // Sketchfab Military Radar Stations (North & South command pads)
+  const radarSpecs: ReadonlyArray<{ x: number; z: number; rotY: number }> = [
+    { x: -450, z: 310, rotY: 0.45 },
+    { x: -445, z: -530, rotY: -0.6 },
+  ];
+  for (const rs of radarSpecs) {
+    if (radarGlb && radarBounds) {
+      placeHeroGlb(
+        radarGlb,
+        { x: rs.x, y: PIER_Y, z: rs.z },
+        rs.rotY,
+        1.0,
+        tracker.root,
+        heroMeshes,
+        visual.shadowsEnabled,
+        true
+      );
+      addRotatedGlbCollider(rs.x, PIER_Y, rs.z, rs.rotY, radarBounds, 1.0);
+      beaconPositions.push(new THREE.Vector3(rs.x, PIER_Y + radarBounds.max.y + 0.8, rs.z));
+    } else {
+      const box = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(16, 12, 14)), seawallMat);
+      box.position.set(rs.x, PIER_Y + 6, rs.z);
+      tracker.root.add(box);
+      addBoxCollider(rs.x, PIER_Y + 6, rs.z, 16, 12, 14);
+      beaconPositions.push(new THREE.Vector3(rs.x, PIER_Y + 13.0, rs.z));
+    }
+  }
+
+  // Pier sodium floodlight poles (Poly Pizza light_pole.glb) & ground additive light pools
+  const poleTopY = lightPoleBounds ? lightPoleBounds.max.y : 14.0;
+  const addFloodlightPole = (px: number, pz: number, rotY = 0, poolSize = 22) => {
+    lightPoleItems.push({ x: px, y: PIER_Y, z: pz, sx: 1, sy: 1, sz: 1, ry: rotY });
+    staticLightItems.push({ x: px, y: PIER_Y + poleTopY + 0.15, z: pz, sx: 2.2, sy: 0.48, sz: 1.2, ry: rotY, color: sodiumLight });
     lightPoolItems.push({ x: px, y: PIER_Y + 0.09, z: pz, sx: poolSize, sy: 1, sz: poolSize, color: sodiumPoolCol });
   };
-  for (let z = -740; z <= 720; z += 95) {
-    addFloodlightPole(-126, z, 24);
+  for (let z = -740; z <= 720; z += 110) {
+    addFloodlightPole(-126, z, Math.PI / 2, 24);
   }
-  for (const px of [-90, -20, 50, 120]) {
-    addFloodlightPole(px, 126, 18);
-    addFloodlightPole(px, 284, 18);
-    addFloodlightPole(px, 40, 18);
-    addFloodlightPole(px, -372, 18);
+  for (let z = -420; z <= 240; z += 130) {
+    addFloodlightPole(-512, z, -Math.PI / 2, 24);
+  }
+  for (const px of [-90, -15, 60, 130]) {
+    addFloodlightPole(px, 126, 0, 18);
+    addFloodlightPole(px, 284, Math.PI, 18);
+    addFloodlightPole(px, 40, Math.PI, 18);
+    addFloodlightPole(px, -372, 0, 18);
   }
 
   // Central Spawn Helipad on Pier 2 at (0, 3.28, 22)
@@ -650,6 +830,9 @@ export async function buildNavalPortMap(
       emissiveMap: helipadTex.emissiveMap,
       emissiveIntensity: getHelipadEmissive(visual.lightingPreset),
       roughness: 0.55,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     })
   );
   const helipadMesh = new THREE.Mesh(
@@ -697,25 +880,29 @@ export async function buildNavalPortMap(
   addIsland(ISLAND_SOUTH.x, ISLAND_SOUTH.z, ISLAND_SOUTH.radius, ISLAND_SOUTH.peakY);
 
   // =========================================================================
-  // 4. PORT GANTRY CRANES (7 FLY-THROUGH CRANES WITH SPLIT COLLIDERS)
+  // 4. SKETCHFAB PORT CRANES ("SOKOL" — 7 QUAY CRANES WITH BOUNDS COLLIDERS)
   // =========================================================================
   const cranePlacements: ReadonlyArray<{ x: number; z: number; rotY: number }> = [
-    // Pier 2 thrilling 250m multi-crane fly-through tunnel!
-    { x: -40, z: -62, rotY: 0 },
-    { x: 35, z: -62, rotY: 0 },
-    { x: 110, z: -62, rotY: 0 },
-    { x: 175, z: -62, rotY: 0 },
-    // Pier 1 quay cranes
-    { x: -20, z: 145, rotY: 0 },
-    { x: 55, z: 145, rotY: 0 },
-    { x: 130, z: 145, rotY: 0 },
+    // Pier 2 quay cranes facing docked warship (-Z)
+    { x: -40, z: -64, rotY: Math.PI / 2 },
+    { x: 35, z: -64, rotY: Math.PI / 2 },
+    { x: 110, z: -64, rotY: Math.PI / 2 },
+    { x: 175, z: -64, rotY: Math.PI / 2 },
+    // Pier 1 quay cranes facing docked warship (-Z)
+    { x: -20, z: 146, rotY: Math.PI / 2 },
+    { x: 55, z: 146, rotY: Math.PI / 2 },
+    { x: 130, z: 146, rotY: Math.PI / 2 },
   ];
   const fallbackCraneMat = tracker.trackMat(
     new THREE.MeshStandardMaterial({ color: 0xd99b26, roughness: 0.55, metalness: 0.45 })
   );
+  const craneTopY = craneBounds ? craneBounds.max.y : 38.0;
   for (const cp of cranePlacements) {
-    if (craneGlb) {
+    if (craneGlb && craneBounds) {
       placeHeroGlb(craneGlb, { x: cp.x, y: PIER_Y, z: cp.z }, cp.rotY, 1.0, tracker.root, heroMeshes, visual.shadowsEnabled, true);
+      // Pedestal + upper crane body collider matching Sokol port crane footprint
+      addBoxCollider(cp.x, PIER_Y + 7.5, cp.z, 13.0, 15.0, 13.0);
+      addBoxCollider(cp.x, PIER_Y + 23.0, cp.z, 10.5, 16.0, 18.0);
     } else {
       const legA = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(11.5, 22, 3.2)), fallbackCraneMat);
       legA.position.set(cp.x, PIER_Y + 11, cp.z - 17);
@@ -724,23 +911,12 @@ export async function buildNavalPortMap(
       const beam = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(11, 5.5, 36.5)), fallbackCraneMat);
       beam.position.set(cp.x, PIER_Y + 24.5, cp.z);
       tracker.root.add(legA, legB, beam);
+      addBoxCollider(cp.x, PIER_Y + 11, cp.z, 12.5, 22, 36.5);
     }
-    // Split colliders matching port_crane.glb (13.44m X × 36.43m Z × 28m Y, open portal Y=0..20m!)
-    if (Math.abs(Math.sin(cp.rotY)) < 0.5) {
-      addBoxCollider(cp.x, PIER_Y + 11, cp.z - 17.0, 12.5, 22, 3.6);
-      addBoxCollider(cp.x, PIER_Y + 11, cp.z + 17.0, 12.5, 22, 3.6);
-      addBoxCollider(cp.x, PIER_Y + 24.5, cp.z, 11.0, 7.0, 36.5);
-    } else {
-      addBoxCollider(cp.x - 17.0, PIER_Y + 11, cp.z, 3.6, 22, 12.5);
-      addBoxCollider(cp.x + 17.0, PIER_Y + 11, cp.z, 3.6, 22, 12.5);
-      addBoxCollider(cp.x, PIER_Y + 24.5, cp.z, 36.5, 7.0, 11.0);
-    }
-    beaconPositions.push(new THREE.Vector3(cp.x, PIER_Y + 28.6, cp.z));
-    // Steady aviation obstruction warning lamps at gantry boom ends + warm under-portal worklights
+    beaconPositions.push(new THREE.Vector3(cp.x, PIER_Y + craneTopY + 0.6, cp.z));
     staticLightItems.push(
-      { x: cp.x, y: PIER_Y + 26.8, z: cp.z - 17.2, sx: 0.85, sy: 0.85, sz: 0.85, color: redLight },
-      { x: cp.x, y: PIER_Y + 26.8, z: cp.z + 17.2, sx: 0.85, sy: 0.85, sz: 0.85, color: redLight },
-      { x: cp.x, y: PIER_Y + 20.6, z: cp.z, sx: 8.5, sy: 0.4, sz: 1.2, color: warmWorkLight }
+      { x: cp.x, y: PIER_Y + craneTopY * 0.66, z: cp.z - 8.5, sx: 0.85, sy: 0.85, sz: 0.85, color: redLight },
+      { x: cp.x, y: PIER_Y + 16.5, z: cp.z, sx: 6.5, sy: 0.4, sz: 1.2, color: warmWorkLight }
     );
   }
 
@@ -773,18 +949,21 @@ export async function buildNavalPortMap(
     }
 
     const isEW = Math.abs(Math.sin(ws.rotY)) > 0.5;
-    addBoxCollider(ws.x, 5.0, ws.z, isEW ? 122 : 17.5, 10, isEW ? 17.5 : 122);
-    addBoxCollider(ws.x, 19.0, ws.z, isEW ? 38 : 13.0, 18, isEW ? 13.0 : 38);
+    const shipLen = warshipBounds ? warshipBounds.size.z : 128;
+    const shipWid = warshipBounds ? warshipBounds.size.x : 18.9;
+    const shipTop = warshipBounds ? Math.max(20, warshipBounds.max.y) : 24;
+    addBoxCollider(ws.x, 4.5, ws.z, isEW ? shipLen * 0.96 : shipWid * 0.94, 9.0, isEW ? shipWid * 0.94 : shipLen * 0.96);
+    addBoxCollider(ws.x, 15.5, ws.z, isEW ? shipLen * 0.32 : shipWid * 0.72, Math.max(10, shipTop - 9.0), isEW ? shipWid * 0.72 : shipLen * 0.32);
 
     if (ws.moving) {
       const wake = new THREE.Mesh(tracker.trackGeo(new THREE.PlaneGeometry(24, 150)), wakeMat);
       wake.rotation.x = -Math.PI / 2;
       wake.rotation.z = isEW ? Math.PI / 2 : 0;
-      wake.position.set(ws.x, 0.14, ws.z + 115);
+      wake.position.set(ws.x, 0.14, ws.z + 120);
       tracker.root.add(wake);
       wakeMeshes.push(wake);
     }
-    beaconPositions.push(new THREE.Vector3(ws.x, 38.5, ws.z));
+    beaconPositions.push(new THREE.Vector3(ws.x, shipTop + 1.2, ws.z));
 
     // Oriented ship bridge windows, port/starboard nav lamps, masthead lamp & stern helipad ring lights
     const cosR = Math.cos(ws.rotY);
@@ -816,40 +995,56 @@ export async function buildNavalPortMap(
   }
 
   // =========================================================================
-  // 6. FUEL SILO FARM & PIPE RACKS (MAINLAND + PIER 3)
+  // 6. SKETCHFAB INDUSTRIAL FUEL DEPOTS & PIPE RACKS (MAINLAND + PIER 3)
   // =========================================================================
-  const siloCoords: ReadonlyArray<[number, number]> = [
-    // Mainland Fuel Farm (7 silos)
-    [-345, -460], [-290, -460], [-235, -460],
-    [-345, -405], [-290, -405], [-235, -405],
-    [-290, -350],
-    // Pier 3 Fuel Jetty (3 silos)
-    [20, -315], [75, -315], [130, -315],
+  const fuelDepotSpecs: ReadonlyArray<{ x: number; z: number; rotY: number }> = [
+    // Mainland Fuel Farm (inside bund x:-376..-204, z:-488..-328)
+    { x: -332, z: -445, rotY: 0 },
+    { x: -290, z: -445, rotY: 0 },
+    { x: -248, z: -445, rotY: 0 },
+    { x: -290, z: -372, rotY: Math.PI / 2 },
+    // Pier 3 Fuel Jetty (aligned along jetty axis)
+    { x: 18, z: -315, rotY: Math.PI / 2 },
+    { x: 78, z: -315, rotY: Math.PI / 2 },
+    { x: 138, z: -315, rotY: Math.PI / 2 },
   ];
-  const siloItems: InstanceTransform[] = siloCoords.map(([x, z], i) => ({
-    x,
+  const depotItems: InstanceTransform[] = fuelDepotSpecs.map((d) => ({
+    x: d.x,
     y: PIER_Y,
-    z,
+    z: d.z,
     sx: 1,
     sy: 1,
     sz: 1,
-    ry: (i % 4) * (Math.PI * 0.5),
+    ry: d.rotY,
   }));
-  if (fuelSiloGlb) {
-    const meshes = createInstancedMeshesFromGlb(fuelSiloGlb, siloItems, visual.shadowsEnabled, true);
+  if (fuelDepotGlb && fuelDepotBounds) {
+    const meshes = createInstancedMeshesFromGlb(fuelDepotGlb, depotItems, visual.shadowsEnabled, true);
     for (const m of meshes) {
       dynamicInstancedMeshes.push(m);
       tracker.root.add(m);
     }
+    for (const d of fuelDepotSpecs) {
+      // Actual vertex footprint of fuel_depot.glb is ~11.35m x 33.07m x 20.76m
+      const rot90 = Math.abs(Math.sin(d.rotY)) > 0.5;
+      addBoxCollider(
+        d.x,
+        PIER_Y + fuelDepotBounds.size.y * 0.5,
+        d.z,
+        rot90 ? 33.2 : 11.6,
+        fuelDepotBounds.size.y,
+        rot90 ? 11.6 : 33.2
+      );
+      beaconPositions.push(new THREE.Vector3(d.x, PIER_Y + fuelDepotBounds.max.y + 0.6, d.z));
+    }
   } else {
     const cylGeo = tracker.trackGeo(new THREE.CylinderGeometry(9.5, 9.5, 16, 18));
     const tankMat = tracker.trackMat(new THREE.MeshStandardMaterial({ color: 0xc2c6cc, roughness: 0.55, metalness: 0.45 }));
-    const m = populateInstancedMesh(cylGeo, tankMat, siloItems.map((it) => ({ ...it, y: PIER_Y + 8 })), true, true);
+    const m = populateInstancedMesh(cylGeo, tankMat, depotItems.map((it) => ({ ...it, y: PIER_Y + 8 })), true, true);
     tracker.shadowCastersPrimary.push(m);
     tracker.root.add(m);
-  }
-  for (const [x, z] of siloCoords) {
-    addBoxCollider(x, PIER_Y + 8.3, z, 19.5, 16.6, 19.5);
+    for (const d of fuelDepotSpecs) {
+      addBoxCollider(d.x, PIER_Y + 8.3, d.z, 19.5, 16.6, 19.5);
+    }
   }
   // Connecting elevated fuel pipe rack between Mainland Fuel Farm and Pier 3
   const pipeRack = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(360, 1.4, 2.2)), darkSteelMat);
@@ -887,12 +1082,17 @@ export async function buildNavalPortMap(
         visual.shadowsEnabled,
         true
       );
+      if (warehouseBounds) {
+        addRotatedGlbCollider(-235, PIER_Y, wz, 0, warehouseBounds, 1.0);
+      } else {
+        addBoxCollider(-235, PIER_Y + 8.5, wz, 42, 17, 58);
+      }
     } else {
       const box = new THREE.Mesh(tracker.trackGeo(new THREE.BoxGeometry(42, 16, 58)), seawallMat);
       box.position.set(-235, PIER_Y + 8, wz);
       tracker.root.add(box);
+      addBoxCollider(-235, PIER_Y + 8.5, wz, 42, 17, 58);
     }
-    addBoxCollider(-235, PIER_Y + 8.5, wz, 42, 17, 58);
     // Loading bay sodium lamps & ground light pool facing the quay
     staticLightItems.push({ x: -213, y: PIER_Y + 12.2, z: wz, sx: 0.6, sy: 0.75, sz: 5.5, color: sodiumLight });
     lightPoolItems.push({ x: -206, y: PIER_Y + 0.09, z: wz, sx: 18, sy: 1, sz: 18, color: sodiumPoolCol });
@@ -1012,11 +1212,11 @@ export async function buildNavalPortMap(
     pushContainer(ax + 12, 2, 240, Math.PI / 2);
   }
 
-  // Mainland Container Yard (south of warehouses, structured maze)
-  for (let row = 0; row < 7; row++) {
-    const rz = 262 + row * 24;
-    for (let col = 0; col < 7; col++) {
-      const rx = -380 + col * 28;
+  // Mainland Container Yard (clear of warehouses x>=-256 and south radar at -450, 310)
+  for (let row = 0; row < 6; row++) {
+    const rz = 255 + row * 28;
+    for (let col = 0; col < 4; col++) {
+      const rx = -388 + col * 28;
       if ((row * 3 + col) % 5 === 2) continue;
       const ry = (row + col) % 3 === 0 ? Math.PI / 2 : 0;
       const stack = 1 + (rng() < 0.6 ? 1 : 0) + (rng() < 0.3 ? 1 : 0);
@@ -1036,6 +1236,7 @@ export async function buildNavalPortMap(
       dynamicInstancedMeshes.push(m);
       tracker.root.add(m);
     }
+    void containerBounds;
   } else {
     const m = populateInstancedMesh(
       unitBoxGeo,
@@ -1057,15 +1258,166 @@ export async function buildNavalPortMap(
     tracker.root.add(m);
   }
 
-  // Markings, floodlight poles, additive ground light pools, preset-gated HDR lights & beacons
+  // =========================================================================
+  // 10. POLY PIZZA INSTANCED PROPS: TRUCKS, BARRIERS, LIGHT POLES & ROCKS
+  // =========================================================================
+  const truckSpecs: ReadonlyArray<{ x: number; z: number; rotY: number }> = [
+    // Hangar apron & motor pool
+    { x: -498, z: -310, rotY: Math.PI / 2 },
+    { x: -498, z: -292, rotY: Math.PI / 2 },
+    { x: -498, z: -180, rotY: Math.PI / 2 },
+    { x: -498, z: -50, rotY: Math.PI / 2 },
+    { x: -498, z: 145, rotY: Math.PI / 2 },
+    // Control tower motor pool
+    { x: -425, z: 32, rotY: 0 },
+    { x: -414, z: 32, rotY: 0 },
+    { x: -425, z: 58, rotY: Math.PI },
+    // Quay warehouse staging lane
+    { x: -182, z: -240, rotY: 0 },
+    { x: -182, z: -115, rotY: 0 },
+    { x: -182, z: -92, rotY: 0 },
+    { x: -182, z: 25, rotY: Math.PI },
+    { x: -182, z: 55, rotY: Math.PI },
+    { x: -182, z: 175, rotY: 0 },
+    { x: -182, z: 318, rotY: 0 },
+    // Fuel farm service trucks
+    { x: -348, z: -350, rotY: Math.PI / 2 },
+    { x: -232, z: -350, rotY: -Math.PI / 2 },
+    // Pier 2 staging trucks
+    { x: -65, z: 18, rotY: Math.PI / 2 },
+    { x: -42, z: 18, rotY: Math.PI / 2 },
+    { x: 55, z: 14, rotY: -Math.PI / 2 },
+  ];
+  const truckItems: InstanceTransform[] = truckSpecs.map((t) => ({
+    x: t.x,
+    y: PIER_Y,
+    z: t.z,
+    sx: 1,
+    sy: 1,
+    sz: 1,
+    ry: t.rotY,
+  }));
+  if (truckGlb && truckBounds) {
+    const meshes = createInstancedMeshesFromGlb(truckGlb, truckItems, visual.shadowsEnabled, true);
+    for (const m of meshes) {
+      dynamicInstancedMeshes.push(m);
+      tracker.root.add(m);
+    }
+    for (const t of truckSpecs) {
+      addRotatedGlbCollider(t.x, PIER_Y, t.z, t.rotY, truckBounds, 1.0);
+    }
+  }
+
+  // Jersey concrete barriers along runway edge, fuel depot entry, quay apron & checkpoints
+  const barrierItems: InstanceTransform[] = [];
+  const pushBarrier = (x: number, z: number, ry: number) => {
+    barrierItems.push({ x, y: PIER_Y, z, sx: 1, sy: 1, sz: 1, ry });
+  };
+  // East runway perimeter safety line (skip hangar apron entry gaps)
+  for (let z = -420; z <= 240; z += 14) {
+    if (Math.abs(z - -340) < 22 || Math.abs(z - -210) < 22 || Math.abs(z - -80) < 22 || Math.abs(z - 45) < 16 || Math.abs(z - 175) < 22) continue;
+    pushBarrier(-522, z, Math.PI / 2);
+  }
+  // Fuel farm access checkpoint & road divider
+  for (let x = -370; x <= -210; x += 12) {
+    if (Math.abs(x + 290) < 16) continue;
+    pushBarrier(x, -318, 0);
+  }
+  // Pier 2 & Pier 1 security road lines
+  for (let x = -110; x <= 140; x += 14) {
+    if (Math.abs(x) < 20) continue; // Keep helipad spawn clear
+    pushBarrier(x, 38, 0);
+  }
+  for (let z = -290; z <= 350; z += 22) {
+    if (Math.abs(z - 22) < 24 || Math.abs(z - -150) < 24 || Math.abs(z - 120) < 24) continue;
+    pushBarrier(-162, z, Math.PI / 2);
+  }
+  if (barrierGlb && barrierBounds) {
+    const meshes = createInstancedMeshesFromGlb(barrierGlb, barrierItems, false, true);
+    for (const m of meshes) {
+      dynamicInstancedMeshes.push(m);
+      tracker.root.add(m);
+    }
+    void barrierBounds;
+  }
+
+  // Coastal rock clusters along mainland cliff shoreline & offshore islands (seated into slopes!)
+  const rockItems: InstanceTransform[] = [];
+  const tryPushRock = (rx: number, rz: number, scale: number, ry: number) => {
+    const fp = sampleFootprintElevation(rx, rz, 4.2 * scale, 4.2 * scale, ry, sampleNavalSurfaceHeight);
+    if (fp.centerY < 0.15) return; // avoid floating deep in water
+    rockItems.push({
+      x: rx,
+      y: fp.minY - 0.85 * scale,
+      z: rz,
+      sx: scale,
+      sy: scale * (0.85 + rng() * 0.35),
+      sz: scale,
+      ry,
+    });
+  };
+  // Mainland rocky shoreline west of apron
+  for (let z = -760; z <= 740; z += 68) {
+    tryPushRock(-705 - rng() * 32, z + (rng() - 0.5) * 24, 0.95 + rng() * 0.95, rng() * Math.PI * 2);
+  }
+  // Island coastal boulder rings
+  const islands = [
+    { cx: LIGHTHOUSE_ISLET.x, cz: LIGHTHOUSE_ISLET.z, r: LIGHTHOUSE_ISLET.radius * 0.72, count: 14 },
+    { cx: ISLAND_NORTH.x, cz: ISLAND_NORTH.z, r: ISLAND_NORTH.radius * 0.76, count: 22 },
+    { cx: ISLAND_SOUTH.x, cz: ISLAND_SOUTH.z, r: ISLAND_SOUTH.radius * 0.74, count: 18 },
+  ];
+  for (const isl of islands) {
+    for (let i = 0; i < isl.count; i++) {
+      const ang = (i / isl.count) * Math.PI * 2 + (rng() - 0.5) * 0.25;
+      const rad = isl.r * (0.85 + rng() * 0.22);
+      tryPushRock(
+        isl.cx + Math.cos(ang) * rad,
+        isl.cz + Math.sin(ang) * rad,
+        1.1 + rng() * 1.15,
+        rng() * Math.PI * 2
+      );
+    }
+  }
+  if (rockClusterGlb && rockItems.length > 0) {
+    const meshes = createInstancedMeshesFromGlb(rockClusterGlb, rockItems, false, true);
+    for (const m of meshes) {
+      dynamicInstancedMeshes.push(m);
+      tracker.root.add(m);
+    }
+  }
+
+  // Markings, Poly Pizza floodlight poles, additive ground light pools, preset-gated HDR lights & beacons
   const markingMesh = populateInstancedMesh(
     unitBoxGeo,
-    tracker.trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 })),
+    tracker.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.8,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    ),
     markingItems,
     false,
     true
   );
-  const lightPoleMesh = populateInstancedMesh(unitBoxGeo, darkSteelMat, lightPoleItems, false, true);
+  if (lightPoleGlb) {
+    const poleMeshes = createInstancedMeshesFromGlb(lightPoleGlb, lightPoleItems, visual.shadowsEnabled, true);
+    for (const m of poleMeshes) {
+      dynamicInstancedMeshes.push(m);
+      tracker.root.add(m);
+    }
+  } else {
+    const lightPoleMesh = populateInstancedMesh(
+      unitBoxGeo,
+      darkSteelMat,
+      lightPoleItems.map((it) => ({ ...it, y: it.y + 7.0, sx: 0.55, sy: 14.0, sz: 0.55 })),
+      false,
+      true
+    );
+    tracker.root.add(lightPoleMesh);
+  }
   const poolGeo = tracker.trackGeo(new THREE.PlaneGeometry(1, 1));
   poolGeo.rotateX(-Math.PI / 2);
   const lightPoolMesh = populateInstancedMesh(poolGeo, lightPoolMat, lightPoolItems, false, false);
@@ -1078,7 +1430,7 @@ export async function buildNavalPortMap(
     false,
     false
   );
-  tracker.root.add(markingMesh, lightPoleMesh, lightPoolMesh, staticLightMesh, beaconMesh);
+  tracker.root.add(markingMesh, lightPoolMesh, staticLightMesh, beaconMesh);
 
   const targetZones: MapTargetZone[] = [
     {
