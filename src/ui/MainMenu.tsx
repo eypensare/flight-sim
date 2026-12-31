@@ -23,6 +23,7 @@ import {
   type MenuScreen,
   type PlatformCategory,
   type PresetMapId,
+  type RendererBackendKind,
 } from '../engine/types';
 import { SettingsPanel } from './SettingsPanel';
 import { useIsTouchDevice } from './OrientationGuard';
@@ -142,6 +143,7 @@ interface MainMenuProps {
   droneModelError: string | null;
   onUploadDroneModel: (file: File) => void | Promise<void>;
   onResetDroneModel: () => void | Promise<void>;
+  rendererBackend?: RendererBackendKind | null;
 }
 
 function isSupportedModelFile(file: File): boolean {
@@ -163,6 +165,7 @@ export function MainMenu({
   droneModelError,
   onUploadDroneModel,
   onResetDroneModel,
+  rendererBackend = null,
 }: MainMenuProps): React.ReactElement {
   const [screen, setScreen] = useState<Exclude<MenuScreen, 'playing'>>('title');
   const [showSettings, setShowSettings] = useState<boolean>(false);
@@ -683,6 +686,7 @@ export function MainMenu({
             droneModelError={droneModelError}
             onUploadDroneModel={onUploadDroneModel}
             onResetDroneModel={onResetDroneModel}
+            rendererBackend={rendererBackend}
           />
         </div>
       )}
