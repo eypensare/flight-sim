@@ -361,7 +361,7 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   exposure: 1.15,
   quality: 'performance',
   shadowsEnabled: true,
-  bloomEnabled: false,
+  bloomEnabled: true,
   aoEnabled: true,
   motionBlurEnabled: true,
   fogDensity: 0.52,
