@@ -492,10 +492,12 @@ export class BallisticsManager {
       depthWrite: false,
       blending: THREE.NormalBlending,
     });
-    this.smokeMat.positionNode = instancedBufferAttribute(this.smokePosAttr);
-    this.smokeMat.scaleNode = float(instancedBufferAttribute(this.smokeSizeAttr)).mul(0.85);
+    this.smokeMat.positionNode = instancedBufferAttribute(this.smokePosAttr, 'vec3');
+    this.smokeMat.scaleNode = (instancedBufferAttribute(this.smokeSizeAttr, 'float') as Node<'float'>).mul(0.85);
     this.smokeMat.colorNode = color(0xe4e4e7);
-    this.smokeMat.opacityNode = radialParticleAlpha(float(instancedBufferAttribute(this.smokeAlphaAttr)));
+    this.smokeMat.opacityNode = radialParticleAlpha(
+      instancedBufferAttribute(this.smokeAlphaAttr, 'float') as Node<'float'>
+    );
     this.smokePoints = new THREE.Sprite(this.smokeMat);
     this.smokePoints.count = FLARE_SMOKE_COUNT;
     this.smokePoints.frustumCulled = false;
@@ -510,10 +512,12 @@ export class BallisticsManager {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this.sparkMat.positionNode = instancedBufferAttribute(this.sparkPosAttr);
-    this.sparkMat.scaleNode = float(instancedBufferAttribute(this.sparkSizeAttr)).mul(0.65);
+    this.sparkMat.positionNode = instancedBufferAttribute(this.sparkPosAttr, 'vec3');
+    this.sparkMat.scaleNode = (instancedBufferAttribute(this.sparkSizeAttr, 'float') as Node<'float'>).mul(0.65);
     this.sparkMat.colorNode = color(0xffcf70);
-    this.sparkMat.opacityNode = radialParticleAlpha(float(instancedBufferAttribute(this.sparkAlphaAttr)));
+    this.sparkMat.opacityNode = radialParticleAlpha(
+      instancedBufferAttribute(this.sparkAlphaAttr, 'float') as Node<'float'>
+    );
     this.sparkPoints = new THREE.Sprite(this.sparkMat);
     this.sparkPoints.count = FLARE_SPARK_COUNT;
     this.sparkPoints.frustumCulled = false;
